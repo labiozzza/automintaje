@@ -289,10 +289,10 @@ class MotionRepository:
         current.update(changes)
         with self._transaction() as connection:
             connection.execute(
-                """UPDATE motion_operations SET status=?,stage=?,progress=?,detail=?,error=?,updated_at=?
+                """UPDATE motion_operations SET kind=?,status=?,stage=?,progress=?,detail=?,error=?,updated_at=?
                    WHERE id=?""",
                 (
-                    current["status"], current["stage"], current.get("progress"), current.get("detail") or "",
+                    current["kind"], current["status"], current["stage"], current.get("progress"), current.get("detail") or "",
                     current.get("error"), utc_now(), str(operation_id),
                 ),
             )

@@ -160,6 +160,7 @@ const KineticSequence: React.FC<{scene: MotionScene}> = ({scene}) => {
   const {width, fps} = useVideoConfig();
   const frame = useCurrentFrame();
   const graph = (scene.content.motion_graph || {}) as {
+    scene_mode?: string;
     layers?: GraphLayer[];
     tracks?: GraphTrack[];
     style_bible?: Record<string, unknown>;
@@ -169,6 +170,7 @@ const KineticSequence: React.FC<{scene: MotionScene}> = ({scene}) => {
   const localMs = frame * 1000 / fps;
   const scale = width / 1080;
   const bible = graph.style_bible || {};
+  const isTakeover = graph.scene_mode === 'scene_takeover';
   const graphPalette: Record<string, string> = {
     accent: asText(bible.accent, '#F4C95D'),
     ink: asText(bible.ink, '#FFFFFF'),
@@ -192,8 +194,7 @@ const KineticSequence: React.FC<{scene: MotionScene}> = ({scene}) => {
     }
     return points[points.length - 1].value;
   };
-  return (
-    <SceneFrame scene={scene}>
+  const content = (
       <AbsoluteFill style={{overflow: 'hidden'}}>
         {layers.map((layer) => {
           const rect = layer.geometry;
@@ -234,8 +235,10 @@ const KineticSequence: React.FC<{scene: MotionScene}> = ({scene}) => {
           return <div key={layer.id} style={{...common, ...style}} />;
         })}
       </AbsoluteFill>
-    </SceneFrame>
   );
+  return isTakeover
+    ? <AbsoluteFill style={{backgroundColor: asText(bible.background, '#10151F'), overflow: 'hidden'}}><SceneFrame scene={scene}>{content}</SceneFrame></AbsoluteFill>
+    : <SceneFrame scene={scene}>{content}</SceneFrame>;
 };
 
 const StatCard: React.FC<{scene: MotionScene}> = ({scene}) => {

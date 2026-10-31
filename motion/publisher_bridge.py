@@ -14,6 +14,11 @@ def build_output_job(project: dict, revision: dict, rendered: dict) -> dict:
     if not final_path.is_file() or not master_path.is_file() or not preview_path.is_file():
         raise ValueError("Motion render is missing a validated video artifact")
     plan = revision.get("plan") or {}
+    autopilot_report = rendered.get("autopilot_report")
+    fallback_scenes = [
+        scene for scene in (autopilot_report or {}).get("scenes") or []
+        if scene.get("status") == "fallback_native"
+    ]
     created = datetime.now().isoformat()
     return {
         "id": output_job_id,
@@ -31,7 +36,11 @@ def build_output_job(project: dict, revision: dict, rendered: dict) -> dict:
         "motion_revision": int(revision.get("revision") or 1),
         "status": "done",
         "phase": "ready",
-        "warnings": [],
+        "warnings": [
+            "Сцена %s: использован базовый Motion Plan — %s" % (
+                str(item.get("scene_id") or "?"), str(item.get("reason") or "TSX не прошёл автоматическую проверку")[:300],
+            ) for item in fallback_scenes
+        ],
         "progress": 100,
         "stage": "done",
         "detail": "Motion-версия готова к публикации",
@@ -51,6 +60,7 @@ def build_output_job(project: dict, revision: dict, rendered: dict) -> dict:
                 "motion_project_id": str(project.get("id") or ""),
                 "motion_revision": int(revision.get("revision") or 1),
                 "motion_plan": plan,
+                "motion_autopilot": autopilot_report,
             },
         },
         "params": {

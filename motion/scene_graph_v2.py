@@ -90,8 +90,67 @@ class StyleBible(StrictModel):
     accent: str = Field(default="#F4C95D", pattern=r"^#[0-9A-Fa-f]{6}$")
     ink: str = Field(default="#FFFFFF", pattern=r"^#[0-9A-Fa-f]{6}$")
     muted: str = Field(default="#C5CAD3", pattern=r"^#[0-9A-Fa-f]{6}$")
+    background: str = Field(default="#10151F", pattern=r"^#[0-9A-Fa-f]{6}$")
     font_family: Literal["Arial", "Helvetica", "system-sans"] = "Arial"
     pace: Literal["restrained", "balanced", "expressive"] = "balanced"
+
+
+class AssetRequirement(StrictModel):
+    asset_id: str = Field(min_length=1, max_length=48)
+    kind: Literal["svg", "source_frame", "local_raster", "generated_raster", "none"]
+    subject_id: str = Field(min_length=1, max_length=48)
+    description: str = Field(min_length=8, max_length=500)
+    required: bool = True
+
+    @model_validator(mode="after")
+    def valid_asset_id(self):
+        if not re.fullmatch(r"[A-Za-z0-9_-]{1,48}", self.asset_id):
+            raise ValueError("asset requirement id is invalid")
+        return self
+
+
+class VisualConcept(StrictModel):
+    spoken_meaning: str = Field(min_length=8, max_length=800)
+    viewer_takeaway: str = Field(min_length=8, max_length=500)
+    visual_subjects: List[str] = Field(min_length=1, max_length=8)
+    visual_actions: List[str] = Field(min_length=1, max_length=8)
+    visual_metaphor: str = Field(min_length=8, max_length=800)
+    opening_state: str = Field(min_length=8, max_length=500)
+    transformation: str = Field(min_length=8, max_length=800)
+    payoff: str = Field(min_length=8, max_length=500)
+    source_video_role: str = Field(min_length=8, max_length=600)
+    reason_to_animate: str = Field(min_length=8, max_length=600)
+    asset_requirements: List[AssetRequirement] = Field(min_length=1, max_length=12)
+
+    @model_validator(mode="after")
+    def meaning_is_specific(self):
+        normalize = lambda text: re.sub(r"[^a-zа-я0-9]+", " ", str(text).casefold()).strip()
+        meaning = normalize(self.spoken_meaning)
+        takeaway = normalize(self.viewer_takeaway)
+        if meaning == takeaway:
+            raise ValueError("spoken_meaning and viewer_takeaway must express different things")
+        generic_subjects = {
+            "circle", "circles", "dot", "dots", "point", "points", "node", "nodes",
+            "shape", "shapes", "круг", "кружки", "точка", "точки", "узел", "узлы",
+            "фигура", "фигуры", "абстрактные фигуры", "абстрактные кружки",
+        }
+        if any(normalize(subject) in generic_subjects for subject in self.visual_subjects):
+            raise ValueError("visual_subjects must name meaningful referents, not generic primitives")
+        if len({normalize(subject) for subject in self.visual_subjects}) < 1:
+            raise ValueError("visual concept has no identifiable subjects")
+        concept_progression = (
+            self.viewer_takeaway, self.visual_metaphor, self.opening_state,
+            self.transformation, self.payoff, self.reason_to_animate,
+        )
+        if len({normalize(value) for value in concept_progression}) != len(concept_progression):
+            raise ValueError("visual concept fields are repetitions, not a developed scene")
+        if not self.visual_actions or not any(len(action.split()) >= 2 for action in self.visual_actions):
+            raise ValueError("visual_actions must describe concrete subject actions")
+        if not self.asset_requirements:
+            raise ValueError("asset_requirements must explicitly state required assets or none")
+        if any(asset.kind == "none" and asset.required for asset in self.asset_requirements):
+            raise ValueError("the none asset declaration cannot be required")
+        return self
 
 
 class SceneGraph(StrictModel):
@@ -101,6 +160,7 @@ class SceneGraph(StrictModel):
     mode: Literal["overlay", "scene_takeover", "hybrid"] = "overlay"
     semantic_goal: str = Field(min_length=1, max_length=300)
     spoken_evidence: str = Field(default="", max_length=800)
+    visual_concept: VisualConcept
     skills_used: List[str] = Field(default_factory=list, max_length=4)
     placement: Placement
     layers: List[GraphLayer] = Field(min_length=1, max_length=12)
@@ -117,6 +177,12 @@ class SceneGraph(StrictModel):
             raise ValueError("scene graph layer ids must be unique")
         if any(not re.fullmatch(r"(?:video|edit)-[a-z0-9-]{2,48}", skill) for skill in self.skills_used):
             raise ValueError("scene graph contains an invalid skill id")
+        if self.mode == "hybrid":
+            raise ValueError("hybrid mode has no verified production executor")
+        if self.mode == "scene_takeover" and not re.search(
+            r"(?i)(замен|смен|скры|takeover|replace|full.frame)", self.visual_concept.source_video_role
+        ):
+            raise ValueError("scene_takeover requires an explicit source-image replacement rationale")
         for track in self.tracks:
             if track.layer_id not in ids:
                 raise ValueError("motion track refers to an unknown layer")
@@ -229,10 +295,12 @@ class MotionPlanV2(StrictModel):
         """Compile typed v2 graphs to the existing immutable renderer contract."""
         scenes = []
         for scene in self.scenes:
-            if scene.mode != "overlay":
-                raise ValueError("scene mode %s has no registered executor yet" % scene.mode)
+            if scene.mode == "hybrid":
+                raise ValueError("hybrid mode has no registered executor")
             graph = {
                 "version": 2,
+                "scene_mode": scene.mode,
+                "visual_concept": scene.visual_concept.model_dump(mode="json"),
                 "style_bible": self.style_bible.model_dump(mode="json"),
                 "layers": [layer.model_dump(mode="json") for layer in scene.layers],
                 "tracks": [track.model_dump(mode="json") for track in scene.tracks],

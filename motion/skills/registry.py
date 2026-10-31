@@ -150,6 +150,53 @@ def route_skills(project_root: Path, task: str = "default", limit: int = 4) -> L
     return selected
 
 
+def route_scene_skills(project_root: Path, scene: dict, style_id: str = "minimal",
+                       intensity: str = "balanced", limit: int = 4) -> List[dict]:
+    """Route verified references from one scene concept, never from the full transcript."""
+    concept = scene.get("visual_concept") or {}
+    text = " ".join(
+        str(value or "") for value in (
+            concept.get("spoken_meaning"), concept.get("viewer_takeaway"),
+            concept.get("visual_metaphor"), concept.get("reason_to_animate"),
+            " ".join(concept.get("visual_subjects") or []),
+            " ".join(concept.get("visual_actions") or []),
+        )
+    ).casefold()
+    if scene.get("mode") not in {"overlay", "scene_takeover"}:
+        return []
+    if any(token in text for token in ("диаграмм", "данн", "процент", "значени", "chart", "metric", "числ")):
+        task = "data"
+    elif any(token in text for token in ("шаг", "процесс", "причин", "последователь", "process", "transform")):
+        task = "process"
+    elif any(token in text for token in ("сравн", "рядом", "разниц", "compare", "versus")):
+        task = "data"
+    elif any(token in text for token in ("интерфейс", "кнопк", "экран", "ui", "interface")) or style_id == "tech-ui":
+        task = "kinetic"
+    else:
+        task = "kinetic"
+
+    # The catalog is methodology, not 36 executable effects. Keep only verified
+    # references whose declared executor can express this scene's actual content.
+    by_task = {
+        "process": ["video-vox-explainer", "video-whiteboard", "video-graphics"],
+        "data": ["video-data-motion", "video-graphics"],
+        "kinetic": ["video-kinetic-typography", "video-graphics"],
+    }
+    registry = load_registry(project_root)
+    by_id = {item["id"]: item for item in registry.get("skills") or []}
+    max_items = min(max(1, int(limit)), 1 if intensity == "minimal" else 3)
+    selected = []
+    for skill_id in by_task[task]:
+        item = by_id.get(skill_id)
+        if (item and item.get("integrity") == "verified"
+                and item.get("status") in {"partial", "implemented"}
+                and item.get("executors") and scene.get("mode") in item.get("modes", [])):
+            selected.append(item)
+        if len(selected) >= max_items:
+            break
+    return selected
+
+
 if __name__ == "__main__":
     import argparse
 

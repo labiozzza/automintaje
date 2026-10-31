@@ -14,7 +14,7 @@ from motion.models import MotionPlan, parse_motion_plan
 from motion.opencode_bridge import OpenCodeBridge
 from motion.publisher_bridge import build_output_job
 from motion.repository import MotionRepository
-from motion.service import MotionService
+from motion.service import MotionService, bind_motion_plan_v2_source
 from motion.source_snapshot import create_source_snapshot, probe_video, verify_snapshot
 from motion.transcript_map import build_output_transcript
 
@@ -67,6 +67,24 @@ class MotionSchemaTests(unittest.TestCase):
         self.assertEqual(plan.revision, 2)
         self.assertEqual(plan.source_fingerprint, "sha256:" + ("b" * 64))
         self.assertEqual(plan.scenes[0].scene_id, "s01")
+
+    def test_motion_plan_v2_identity_is_server_bound_when_model_returns_wrong_values(self):
+        raw = {
+            "schema_version": "motion-plan.v2", "source_job_id": "hallucinated",
+            "source_fingerprint": "wrong-fingerprint", "revision": 99, "duration_ms": 100,
+            "scenes": [],
+        }
+        project = {
+            "source_job_id": "montage-42", "source_fingerprint": "sha256:" + "a" * 64,
+            "source_metadata": {"duration_ms": 5000},
+        }
+        bound, corrected = bind_motion_plan_v2_source(raw, project, 3)
+        self.assertEqual(bound["source_job_id"], "montage-42")
+        self.assertEqual(bound["source_fingerprint"], "sha256:" + "a" * 64)
+        self.assertEqual(bound["revision"], 3)
+        self.assertEqual(bound["duration_ms"], 5000)
+        self.assertEqual(corrected, ["source_job_id", "source_fingerprint", "revision", "duration_ms"])
+        self.assertEqual(raw["source_job_id"], "hallucinated")
 
     def test_output_schema_supports_broadcast_rational_fps_but_caps_actual_rate(self):
         raw = valid_plan()
@@ -170,9 +188,10 @@ class MotionStorageTests(unittest.TestCase):
             metadata = probe_video(Path("source.mp4"))
         self.assertEqual((metadata["fps_num"], metadata["fps_den"]), (30000, 1001))
 
-    def test_snapshot_hardlink_survives_parent_retention_without_chmod(self):
+    def test_snapshot_is_independent_from_later_parent_source_writes(self):
         source = self.root / "master.mp4"
-        source.write_bytes(b"immutable-master-data")
+        original = b"immutable-master-data"
+        source.write_bytes(original)
         original_mode = stat.S_IMODE(source.stat().st_mode)
         project_dir = self.root / ".motion" / "projects" / ("motion_" + "a" * 32)
         metadata = {
@@ -181,11 +200,14 @@ class MotionStorageTests(unittest.TestCase):
         }
         with mock.patch("motion.source_snapshot.probe_video", return_value=metadata):
             snapshot, provenance = create_source_snapshot(source, project_dir, "parent", "master")
+            self.assertEqual(provenance["snapshot_mode"], "copy")
+            self.assertNotEqual(source.stat().st_ino, snapshot.stat().st_ino)
+            self.assertEqual(stat.S_IMODE(source.stat().st_mode), original_mode)
+            source.write_bytes(b"parent source changed in place")
             source.unlink()
             verified = verify_snapshot(snapshot, provenance["sha256"], provenance["size_bytes"])
         self.assertTrue(snapshot.is_file())
-        self.assertEqual(provenance["snapshot_mode"], "hardlink")
-        self.assertEqual(stat.S_IMODE(snapshot.stat().st_mode), original_mode)
+        self.assertEqual(snapshot.read_bytes(), original)
         self.assertEqual(verified["duration_ms"], 5000)
 
     def test_repository_persists_project_revisions_and_operations(self):
@@ -237,7 +259,15 @@ class MotionStorageTests(unittest.TestCase):
         self.assertIn("publish_prep", job)
 
     def test_motion_output_registration_resolves_master_basename_inside_workdir(self):
-        import app
+        # Python 3.9 binds asyncio.Lock at module import time; other async tests
+        # can leave the main thread without a current loop before importing app.
+        loop = asyncio.new_event_loop()
+        asyncio.set_event_loop(loop)
+        try:
+            import app
+        finally:
+            asyncio.set_event_loop(None)
+            loop.close()
 
         job_id = "mg_motion_test_register"
         workdir = self.root / job_id
@@ -267,6 +297,87 @@ class MotionServiceTests(unittest.TestCase):
     def tearDown(self):
         self.temp.cleanup()
 
+    def test_blocking_plan_error_names_stage_field_and_recovery(self):
+        message = MotionService._format_plan_validation_error(
+            ValueError("v2 source_job_id does not match the immutable project source"),
+        )
+        self.assertIn("Этап: Motion Director → строгая проверка плана", message)
+        self.assertIn("Место: source_job_id", message)
+        self.assertIn("Причина:", message)
+        self.assertIn("Повторите «Разработать графику»", message)
+
+    def test_persisted_critical_error_keeps_stage_and_recovery_guidance(self):
+        service = MotionService(
+            work_root=self.root / "montage_work", project_root=Path(__file__).resolve().parent,
+            source_resolver=lambda _job, _kind: {}, model_list=lambda: [], output_register=lambda _job: "",
+        )
+        project = service.repository.create_project({
+            "id": "motion_" + "7" * 32, "source_job_id": "montage-42",
+            "source_fingerprint": "sha256:" + "a" * 64, "status": "designing",
+        })
+        operation = service.repository.create_operation(project["id"], "design", "request-fail", "planning")
+        service._finish_error(project["id"], operation["id"], RuntimeError("model backend unavailable"))
+        failed = service.repository.get_operation(operation["id"])
+        self.assertIn("Этап: planning", failed["error"])
+        self.assertIn("model backend unavailable", failed["error"])
+        self.assertIn("Неизменяемый исходник", failed["error"])
+        self.assertIn("model backend unavailable", service.repository.get_project(project["id"])["error"])
+
+    def test_autopilot_accepts_only_a_scene_that_passed_machine_and_visual_qa(self):
+        service = MotionService(
+            work_root=self.root / "montage_work", project_root=Path(__file__).resolve().parent,
+            source_resolver=lambda _job, _kind: {}, model_list=lambda: [], output_register=lambda _job: "",
+        )
+        project = service.repository.create_project({
+            "id": "motion_" + "8" * 32, "source_job_id": "montage-42",
+            "source_fingerprint": "sha256:" + "a" * 64, "status": "designing",
+            "generated_scene_artifacts": [{
+                "scene_id": "s01", "scene_revision": 1, "design_revision": 2,
+                "status": "ready_for_review", "review_status": "proposed",
+                "machine_qa_status": "pass", "qa_status": "pass",
+                "semantic_review": {"decision": "approve"}, "code_sha256": "b" * 64,
+                "mode": "overlay",
+            }],
+        })
+
+        accepted, _reason = service._auto_accept_scene(project["id"], 2, "s01", 1)
+        self.assertTrue(accepted)
+        saved = service.repository.get_project(project["id"])
+        self.assertEqual(saved["generated_scene_artifacts"][0]["review_status"], "accepted")
+
+        artifact = dict(saved["generated_scene_artifacts"][0], scene_id="s02", scene_revision=1,
+                        machine_qa_status="fail", review_status="proposed")
+        service.repository.update_project(project["id"], generated_scene_artifacts=[artifact])
+        accepted, reason = service._auto_accept_scene(project["id"], 2, "s02", 1)
+        self.assertFalse(accepted)
+        self.assertTrue(reason)
+        self.assertEqual(
+            service.repository.get_project(project["id"])["generated_scene_artifacts"][0]["review_status"],
+            "proposed",
+        )
+
+    def test_autopilot_falls_back_to_native_scene_if_an_accepted_overlay_is_unusable(self):
+        service = MotionService(
+            work_root=self.root / "montage_work", project_root=Path(__file__).resolve().parent,
+            source_resolver=lambda _job, _kind: {}, model_list=lambda: [], output_register=lambda _job: "",
+        )
+        project = service.repository.create_project({
+            "id": "motion_" + "9" * 32, "source_job_id": "montage-42",
+            "source_fingerprint": "sha256:" + "a" * 64, "source_sha256": "a" * 64,
+            "status": "designing", "generated_scene_artifacts": [{
+                "scene_id": "s01", "scene_revision": 1, "design_revision": 2,
+                "review_status": "accepted", "mode": "overlay",
+            }],
+        })
+        report = {"scenes": [{"scene_id": "s01", "status": "accepted_auto"}], "fallback_scene_ids": []}
+
+        overlays = service._approved_generated_scene_overlays(project, 2, report)
+
+        self.assertEqual(overlays, [])
+        self.assertEqual(report["fallback_scene_ids"], ["s01"])
+        self.assertEqual(report["scenes"][0]["status"], "fallback_native")
+        self.assertTrue(report["scenes"][0]["reason"])
+
     def test_missing_transcript_clears_unverifiable_quotes_without_discarding_plan(self):
         service = MotionService(
             work_root=self.root / "montage_work", project_root=Path(__file__).resolve().parent,
@@ -293,7 +404,7 @@ class MotionServiceTests(unittest.TestCase):
             source_resolver=lambda _job, _kind: {}, model_list=lambda: [], output_register=lambda _job: "",
         )
         project = {
-            "id": "motion_" + "2" * 32, "source_name": "video.mp4",
+            "id": "motion_" + "2" * 32, "source_job_id": "montage-42", "source_name": "video.mp4",
             "source_fingerprint": "sha256:" + ("a" * 64), "source_metadata": {
                 "duration_ms": 5000, "fps_num": 30, "fps_den": 1, "width": 1080, "height": 1920,
             },
@@ -304,6 +415,7 @@ class MotionServiceTests(unittest.TestCase):
         )
         self.assertIn("Транскрипт недоступен", prompt)
         self.assertIn("spoken_evidence пустым", prompt)
+        self.assertIn("source_job_id: montage-42", prompt)
 
     def test_legacy_snapshot_with_unbounded_fps_is_reprobed_and_migrated(self):
         service = MotionService(
@@ -409,7 +521,7 @@ class MotionServiceTests(unittest.TestCase):
                 project = service.create_project(CreateProjectInput(source_job_id="parent"))
             snapshot = service.source_file(project["id"])
             self.assertTrue(snapshot.is_file())
-            self.assertTrue(os.path.samefile(source, snapshot))
+            self.assertFalse(os.path.samefile(source, snapshot))
             self.assertEqual(project["status"], "created")
             self.assertEqual(project["source_kind"], "master")
         finally:

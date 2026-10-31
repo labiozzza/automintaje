@@ -287,6 +287,7 @@ class SilenceAnalysisApiTests(unittest.TestCase):
                     data={
                         "silence_trim_enabled":"true",
                         "silence_analysis_id":analysis_id,
+                        "autozoom_min_interval_seconds":"4.5",
                         "silence_cuts_json":"[{\"cut_id\":\"manual-1\",\"start_ms\":200,\"end_ms\":400,\"origin\":\"manual\"}]",
                     },
                     files={"srt": ("segments.srt", b"1\n00:00:00,000 --> 00:00:01,000\nhello\n", "text/plain")},
@@ -297,6 +298,8 @@ class SilenceAnalysisApiTests(unittest.TestCase):
             job_source = Path(job["video_path"])
             self.assertEqual(job_source.read_bytes(), b"immutable analyzed source")
             self.assertEqual(job["params"]["silence_cuts"][0]["cut_id"], "manual-1")
+            self.assertEqual(job["params"]["autozoom_min_interval_seconds"], 4.5)
+            self.assertNotIn("silence_target_fps", job["params"])
             self.assertEqual(job["params"]["silence_source_sha256"], digest)
             self.assertNotIn(analysis_id, app_module._SILENCE_SESSIONS)
             self.assertFalse(source.exists())

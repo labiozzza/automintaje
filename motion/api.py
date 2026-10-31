@@ -10,7 +10,7 @@ from typing import Optional
 from fastapi import APIRouter, HTTPException, Request
 from fastapi.responses import FileResponse, StreamingResponse
 
-from .models import ApproveInput, CreateProjectInput, DesignInput, GenerateSceneInput, MessageInput, MirrorInput, PreviewInput, RenderInput, SceneArtifactReviewInput, ScenePatchInput
+from .models import AutoProduceInput, ApproveInput, CreateProjectInput, DesignInput, GenerateSceneInput, MessageInput, MirrorInput, PreviewInput, RenderInput, SceneArtifactReviewInput, SceneConceptReviseInput, SceneConceptUpdateInput, ScenePatchInput
 from .service import MotionError
 
 
@@ -142,40 +142,22 @@ async def motion_generate_scene(project_id: str, scene_id: str, payload: Generat
         raise _translate(exc) from exc
 
 
-@router.get("/projects/{project_id}/generated-scenes")
-async def motion_generated_scenes(project_id: str, request: Request):
+@router.put("/projects/{project_id}/scenes/{scene_id}/concept")
+async def motion_update_scene_concept(project_id: str, scene_id: str,
+                                      payload: SceneConceptUpdateInput, request: Request):
     _require_loopback(request)
     try:
-        return await asyncio.to_thread(_service(request).generated_scene_artifacts, project_id)
+        return await asyncio.to_thread(_service(request).update_scene_concept, project_id, scene_id, payload)
     except MotionError as exc:
         raise _translate(exc) from exc
 
 
-@router.get("/projects/{project_id}/scenes/{scene_id}/artifacts/{scene_revision}/preview")
-async def motion_generated_scene_preview(project_id: str, scene_id: str, scene_revision: int, request: Request):
-    _require_loopback(request)
-    service = _service(request)
-    try:
-        path = await asyncio.to_thread(service.generated_scene_preview, project_id, scene_id, scene_revision)
-        return service.video_response(path, request, "video/mp4")
-    except MotionError as exc:
-        raise _translate(exc) from exc
-
-
-@router.post("/projects/{project_id}/scenes/{scene_id}/artifacts/review")
-async def motion_review_generated_scene(project_id: str, scene_id: str, payload: SceneArtifactReviewInput, request: Request):
+@router.post("/projects/{project_id}/scenes/{scene_id}/concept/revise", status_code=202)
+async def motion_revise_scene_concept(project_id: str, scene_id: str,
+                                      payload: SceneConceptReviseInput, request: Request):
     _require_loopback(request)
     try:
-        return await asyncio.to_thread(_service(request).review_generated_scene, project_id, scene_id, payload)
-    except MotionError as exc:
-        raise _translate(exc) from exc
-
-
-@router.post("/projects/{project_id}/scenes/{scene_id}/generate", status_code=202)
-async def motion_generate_scene(project_id: str, scene_id: str, payload: GenerateSceneInput, request: Request):
-    _require_loopback(request)
-    try:
-        return await asyncio.to_thread(_service(request).start_scene_generation, project_id, scene_id, payload)
+        return await asyncio.to_thread(_service(request).start_scene_concept_revision, project_id, scene_id, payload)
     except MotionError as exc:
         raise _translate(exc) from exc
 
@@ -232,6 +214,15 @@ async def motion_render(project_id: str, payload: RenderInput, request: Request)
     _require_loopback(request)
     try:
         return await _service(request).start_render(project_id, payload)
+    except MotionError as exc:
+        raise _translate(exc) from exc
+
+
+@router.post("/projects/{project_id}/auto-produce", status_code=202)
+async def motion_auto_produce(project_id: str, payload: AutoProduceInput, request: Request):
+    _require_loopback(request)
+    try:
+        return await _service(request).start_auto_produce(project_id, payload)
     except MotionError as exc:
         raise _translate(exc) from exc
 

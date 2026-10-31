@@ -127,51 +127,33 @@ def create_source_snapshot(source_path: Path, project_dir: Path, source_job_id: 
     if target.exists() or target.is_symlink():
         raise SnapshotError("Motion-проект уже содержит исходный snapshot")
 
-    mode = "hardlink"
-    linked_stat = None
+    mode = "copy"
+    usage = shutil.disk_usage(directory)
+    if usage.free < before.st_size + COPY_HEADROOM_BYTES:
+        raise SnapshotError("Недостаточно места для независимой копии Motion-источника")
     try:
-        if source.stat().st_dev != directory.stat().st_dev:
-            raise OSError("snapshot requires copy across filesystems")
-        os.link(str(source), str(staging), follow_symlinks=False)
-        linked_stat = staging.stat()
-        if (linked_stat.st_dev, linked_stat.st_ino, linked_stat.st_size, linked_stat.st_mtime_ns) != (
-            before.st_dev, before.st_ino, before.st_size, before.st_mtime_ns
-        ):
-            raise SnapshotError("Hardlink snapshot не совпадает с выбранным мастером")
-    except SnapshotError:
+        with source.open("rb") as input_stream, staging.open("xb") as output_stream:
+            opened_stat = os.fstat(input_stream.fileno())
+            if (opened_stat.st_dev, opened_stat.st_ino, opened_stat.st_size, opened_stat.st_mtime_ns) != (
+                before.st_dev, before.st_ino, before.st_size, before.st_mtime_ns
+            ):
+                raise SnapshotError("Готовый монтаж изменился до начала копирования")
+            shutil.copyfileobj(input_stream, output_stream, 1024 * 1024)
+            output_stream.flush()
+            os.fsync(output_stream.fileno())
+            copied_stat = os.fstat(input_stream.fileno())
+            if (copied_stat.st_dev, copied_stat.st_ino, copied_stat.st_size, copied_stat.st_mtime_ns) != (
+                before.st_dev, before.st_ino, before.st_size, before.st_mtime_ns
+            ):
+                raise SnapshotError("Готовый монтаж изменился во время копирования")
+        if staging.stat().st_size != before.st_size:
+            raise SnapshotError("Размер source snapshot изменился во время копирования")
+        os.chmod(staging, 0o444)
+    except Exception:
         staging.unlink(missing_ok=True)
         raise
-    except OSError:
-        staging.unlink(missing_ok=True)
-        mode = "copy"
-        usage = shutil.disk_usage(directory)
-        if usage.free < before.st_size + COPY_HEADROOM_BYTES:
-            raise SnapshotError("Недостаточно места для независимой копии Motion-источника")
-        try:
-            with source.open("rb") as input_stream, staging.open("xb") as output_stream:
-                opened_stat = os.fstat(input_stream.fileno())
-                if (opened_stat.st_dev, opened_stat.st_ino, opened_stat.st_size, opened_stat.st_mtime_ns) != (
-                    before.st_dev, before.st_ino, before.st_size, before.st_mtime_ns
-                ):
-                    raise SnapshotError("Готовый монтаж изменился до начала копирования")
-                shutil.copyfileobj(input_stream, output_stream, 1024 * 1024)
-                output_stream.flush()
-                os.fsync(output_stream.fileno())
-                copied_stat = os.fstat(input_stream.fileno())
-                if (copied_stat.st_dev, copied_stat.st_ino, copied_stat.st_size, copied_stat.st_mtime_ns) != (
-                    before.st_dev, before.st_ino, before.st_size, before.st_mtime_ns
-                ):
-                    raise SnapshotError("Готовый монтаж изменился во время копирования")
-            if staging.stat().st_size != before.st_size:
-                raise SnapshotError("Размер source snapshot изменился во время копирования")
-            os.chmod(staging, 0o444)
-        except Exception:
-            staging.unlink(missing_ok=True)
-            raise
 
     try:
-        if mode == "hardlink" and linked_stat is None:
-            raise SnapshotError("Hardlink snapshot не был создан")
         checksum = _sha256(staging)
         os.replace(staging, target)
         metadata = probe_video(target)

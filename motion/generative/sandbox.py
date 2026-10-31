@@ -86,6 +86,7 @@ registerRoot(Root);
         project_mounts = [
             (workspace.generated_src, "/workspace/src", "ro"),
             (workspace.generated_assets, "/workspace/assets", "ro"),
+            (workspace.root / "public", "/workspace/public", "ro"),
             (entrypoint, "/workspace/entrypoint.tsx", "ro"),
             (workspace.output_dir, "/workspace/output", "rw"),
         ]

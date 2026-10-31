@@ -36,6 +36,10 @@ class SceneWorkspace:
         return self.root / "generated" / "assets"
 
     @property
+    def public_assets(self) -> Path:
+        return self.root / "public" / "assets"
+
+    @property
     def output_dir(self) -> Path:
         return self.root / "output"
 
@@ -66,6 +70,7 @@ class SceneWorkspace:
         workspace = cls(scene_dir.resolve(), str(project_id), str(scene_id), int(revision))
         workspace.generated_src.mkdir(parents=True)
         workspace.generated_assets.mkdir(parents=True)
+        workspace.public_assets.mkdir(parents=True)
         workspace.output_dir.mkdir(parents=True)
         workspace.qa_dir.mkdir(parents=True)
         workspace.output_dir.chmod(0o777)  # Docker runner uses an unprivileged UID.
@@ -110,6 +115,30 @@ class SceneWorkspace:
             "workspace_mode": "isolated-scene-only",
         })
         workspace.brief_path.write_text(json.dumps(safe_brief, ensure_ascii=False, indent=2) + "\n", encoding="utf-8")
+        requirements = (safe_brief.get("visual_concept") or {}).get("asset_requirements") or []
+        asset_plan = {
+            "schema_version": "motion-asset-plan.v1",
+            "requirements": requirements,
+            "available_sources": copied_frames,
+            "supported_creation": ["authored_svg", "selected_source_frame"],
+            "unavailable_required_assets": [
+                item.get("asset_id") for item in requirements
+                if item.get("required", True)
+                and item.get("kind") not in {"svg", "source_frame", "none"}
+            ],
+            "required_svg_paths": [
+                "generated/assets/" + str(item.get("asset_id")) + ".svg"
+                for item in requirements if item.get("required", True) and item.get("kind") == "svg"
+            ],
+        }
+        if not copied_frames:
+            asset_plan["unavailable_required_assets"].extend(
+                item.get("asset_id") for item in requirements
+                if item.get("required", True) and item.get("kind") == "source_frame"
+            )
+        (scene_dir / "asset-plan.json").write_text(
+            json.dumps(asset_plan, ensure_ascii=False, indent=2) + "\n", encoding="utf-8",
+        )
         background_rule = (
             "For scene_takeover, an authored full-frame background may be opaque; keep visual titles in platform-safe bounds.\n"
             if safe_brief.get("mode") == "scene_takeover" else
@@ -119,8 +148,10 @@ class SceneWorkspace:
             "# Generated Remotion Scene SDK v1\n\n"
             "Export `GeneratedScene` from `generated/src/Scene.tsx`. It is mounted at the scene's local frame 0.\n"
             "Use only `react`, `remotion`, and `./SceneSDK`; no network, filesystem, dynamic imports, or runtime randomness.\n"
+            "Use only planned visual referents. Create required authored SVGs under generated/assets; never replace a required real subject with dots or generic shapes.\n"
             "Available: `SceneSDKProps`, `SceneCanvas`, `StaggeredWords`, `useSceneClock`, `progress`, `AbsoluteFill`, `interpolate`, `Easing`, `spring`, `useCurrentFrame`, `useVideoConfig`.\n"
             + background_rule
+            + "Use listed SVG assets by exact asset_id via Img and staticFile('assets/<asset_id>.svg'); arbitrary local raster generation is unavailable and must be sent back for revision.\n"
             + "Keep all content inside the provided normalized safe layout.\n",
             encoding="utf-8",
         )
@@ -130,14 +161,18 @@ class SceneWorkspace:
         shutil.copyfile(sdk_source, workspace.generated_src / "SceneSDK.tsx")
         agent_source = Path(project_root) / ".opencode" / "agents" / "motion-engineer.md"
         qa_agent_source = Path(project_root) / ".opencode" / "agents" / "motion-visual-qa.md"
+        semantic_agent_source = Path(project_root) / ".opencode" / "agents" / "motion-semantic-director.md"
         if not agent_source.is_file() or agent_source.is_symlink():
             raise SceneWorkspaceError("Motion Engineer agent definition is unavailable")
         if not qa_agent_source.is_file() or qa_agent_source.is_symlink():
             raise SceneWorkspaceError("Motion Visual QA agent definition is unavailable")
+        if not semantic_agent_source.is_file() or semantic_agent_source.is_symlink():
+            raise SceneWorkspaceError("Motion Semantic Director agent definition is unavailable")
         agent_dir = scene_dir / ".opencode" / "agents"
         agent_dir.mkdir(parents=True, exist_ok=True)
         shutil.copyfile(agent_source, agent_dir / "motion-engineer.md")
         shutil.copyfile(qa_agent_source, agent_dir / "motion-visual-qa.md")
+        shutil.copyfile(semantic_agent_source, agent_dir / "motion-semantic-director.md")
         return workspace
 
     def validate_generated_files(self) -> Path:
@@ -176,4 +211,22 @@ class SceneWorkspace:
         for asset in self.generated_assets.rglob("*"):
             if asset.is_file() and (asset.is_symlink() or asset.stat().st_size > 12 * 1024 * 1024):
                 raise SceneWorkspaceError("generated asset is linked or exceeds 12 MiB")
+            if asset.is_file() and asset.suffix.lower() == ".svg":
+                svg = asset.read_text(encoding="utf-8")
+                if re.search(r"(?is)<\s*(script|foreignObject|iframe|image)\b|\bon[a-z]+\s*=|(?:href|src)\s*=\s*['\"]\s*(?:https?:|data:|file:|javascript:|//)|@import|url\(\s*['\"]?\s*(?:https?:|data:|file:|//)", svg):
+                    raise SceneWorkspaceError("generated SVG contains executable, embedded, or external content")
+                if not re.fullmatch(r"[A-Za-z0-9_-]{1,48}\.svg", asset.name):
+                    raise SceneWorkspaceError("generated SVG filename is not a planned asset id")
+                shutil.copyfile(asset, self.public_assets / asset.name)
+        try:
+            brief = json.loads(self.brief_path.read_text(encoding="utf-8"))
+        except (OSError, json.JSONDecodeError) as exc:
+            raise SceneWorkspaceError("scene brief is unavailable for asset verification") from exc
+        missing_svg = [
+            item.get("asset_id") for item in (brief.get("visual_concept") or {}).get("asset_requirements") or []
+            if item.get("required", True) and item.get("kind") == "svg"
+            and not (self.generated_assets / (str(item.get("asset_id")) + ".svg")).is_file()
+        ]
+        if missing_svg:
+            raise SceneWorkspaceError("planned SVG assets were not created: " + ", ".join(missing_svg))
         return source

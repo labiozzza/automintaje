@@ -10,7 +10,7 @@
 <link rel="manifest" href="/manifest.json">
 <link rel="icon" href="/static/icons/icon.svg" type="image/svg+xml">
 <link rel="apple-touch-icon" href="/static/icons/icon-192.png">
-<link rel="stylesheet" href="/static/motion/motion.css">
+<link rel="stylesheet" href="/static/motion/motion.css?v=20261031-1">
 <title>Transcriber</title>
 <style>
 @font-face { font-family: 'ComfortaaPreview'; src: url('/font-assets/Comfortaa.ttf') format('truetype'); font-display: swap; }
@@ -414,7 +414,7 @@ select option { background: var(--surface2); }
 .ops-main-percent { margin-left: auto; font-size: 13px; color: var(--accent2); }
 .ops-main-bar { margin: 10px 0 6px; }
 .ops-main-bar.indeterminate .progress-bar {
-  width: 40% !important;
+  width: 40%;
   position: relative;
   animation: opsIndeterminate 1.2s linear infinite;
   background: linear-gradient(90deg, var(--accent), var(--accent2));
@@ -1421,16 +1421,16 @@ input[type="file"]::file-selector-button:hover { border-color:var(--accent); }
               <summary>Настройки тишины</summary>
               <div class="silence-settings-grid" style="margin-top:10px">
                 <label class="setting-group">Порог, dBFS
-                  <input type="number" id="silenceThreshold" min="-120" max="0" step="1" value="-42">
+                  <input type="number" id="silenceThreshold" min="-120" max="0" step="1" value="-50">
                 </label>
                 <label class="setting-group">Минимальная пауза, мс
-                  <input type="number" id="silenceMinMs" min="10" max="7200000" step="10" value="500">
+                  <input type="number" id="silenceMinMs" min="10" max="7200000" step="10" value="700">
                 </label>
                 <label class="setting-group">Оставить до паузы, мс
-                  <input type="number" id="silencePreMs" min="0" max="30000" step="10" value="120">
+                  <input type="number" id="silencePreMs" min="0" max="30000" step="10" value="300">
                 </label>
                 <label class="setting-group">Оставить после паузы, мс
-                  <input type="number" id="silencePostMs" min="0" max="30000" step="10" value="120">
+                  <input type="number" id="silencePostMs" min="0" max="30000" step="10" value="300">
                 </label>
               </div>
             </details>
@@ -1592,6 +1592,10 @@ input[type="file"]::file-selector-button:hover { border-color:var(--accent); }
             </label>
           </div>
           <div class="dependency-note" id="autozoomDependencyNote"></div>
+          <label class="setting-group" style="margin-top:10px">Минимальный интервал автозума, сек
+            <input type="number" id="montageZoomMinInterval" min="0.5" max="30" step="0.5" value="3">
+            <span class="toggle-desc">Автоматические изменения зума будут не чаще этого интервала</span>
+          </label>
         </div>
         <div style="margin-top:12px">
           <div class="toggle-row">
@@ -1839,14 +1843,21 @@ input[type="file"]::file-selector-button:hover { border-color:var(--accent); }
           </article>
 
           <article class="card motion-scenes-card">
-          <div class="motion-card-head"><div><h3>Раскадровка</h3><span id="motionRevisionLabel" class="toggle-desc">Сцены появятся после анализа</span></div><div class="motion-review-actions"><button class="btn btn-small" type="button" id="motionPreviewButton" disabled>Предпросмотр</button><button class="btn btn-small" type="button" id="motionApproveButton" disabled>Утвердить план</button><button class="btn btn-small btn-primary" type="button" id="motionRenderButton" disabled>Рендер финального видео</button></div></div>
+            <div class="motion-card-head">
+              <div><h3>Автоматическая сборка</h3><span id="motionRevisionLabel" class="toggle-desc">Сцены появятся после анализа</span></div>
+              <div class="motion-review-actions">
+                <button class="btn btn-primary" type="button" id="motionRenderButton" disabled>Создать графику и финальный ролик</button>
+              </div>
+            </div>
             <div id="motionTimeline" class="motion-timeline" aria-label="Таймлайн сцен"></div>
-            <div id="motionSceneList" class="motion-scene-list"><div class="motion-empty">Создайте Motion-проект из готового монтажа, чтобы начать.</div></div>
+            <div id="motionAutopilotSummary" class="motion-autopilot-summary" role="status" aria-live="polite" hidden></div>
+            <div id="motionSceneList" class="motion-scene-list"><div class="motion-empty">Выберите готовый монтаж, чтобы автоматически создать графику и финальный ролик.</div></div>
           </article>
 
           <article class="card motion-output-card" id="motionOutputCard" hidden>
             <div class="motion-card-head"><div><h3>Motion-версия</h3><span id="motionOutputMeta" class="toggle-desc"></span></div></div>
             <video id="motionFinalVideo" controls playsinline preload="metadata"></video>
+            <div id="motionOutputAutopilotSummary" class="motion-autopilot-summary" role="status" aria-live="polite" hidden></div>
             <div class="motion-output-actions"><a id="motionDownloadLink" class="btn" href="#" download>Скачать</a><button id="motionPublishButton" class="btn btn-primary" type="button">Открыть окно публикации</button></div>
             <div class="motion-mirror-tools"><button id="motionMirrorButton" class="btn" type="button">Подготовить отражённую Motion-версию</button><span id="motionMirrorStatus" class="toggle-desc"></span></div>
           </article>
@@ -1854,17 +1865,19 @@ input[type="file"]::file-selector-button:hover { border-color:var(--accent); }
 
         <aside class="card motion-director-panel">
           <div class="motion-card-head"><div><h3>Motion Director</h3><span class="toggle-desc">Запускается через OpenCode</span></div><span id="motionOpenCodeStatus" class="motion-status-dot">Проверка…</span></div>
-          <label for="motionModelSelect">Модель OpenCode</label>
-          <select id="motionModelSelect"><option value="">Выберите модель</option></select>
-          <label for="motionStyleSelect">Стиль</label>
-          <select id="motionStyleSelect"><option value="minimal">Minimal</option><option value="financial">Financial</option><option value="tech-ui">Tech UI</option><option value="editorial">Editorial</option><option value="custom">Custom</option></select>
-          <label for="motionIntensitySelect">Интенсивность</label>
-          <select id="motionIntensitySelect"><option value="minimal">Минимальная</option><option value="balanced" selected>Сбалансированная</option><option value="expressive">Выразительная</option></select>
-          <label for="motionIntentInput">Пожелания к графике</label>
-          <textarea id="motionIntentInput" rows="3" maxlength="2000" placeholder="Что важно объяснить? Чего не закрывать? Какие бренд-правила учесть?"></textarea>
-          <div class="motion-director-actions"><button class="btn btn-primary" id="motionDesignButton" type="button" disabled>Разработать графику</button><button class="btn motion-stop-button" id="motionCancelButton" type="button" hidden>Остановить</button></div>
+          <details class="motion-advanced-settings"><summary>Настройки графики</summary>
+            <label for="motionModelSelect">Модель OpenCode</label>
+            <select id="motionModelSelect"><option value="">Выберите модель</option></select>
+            <label for="motionStyleSelect">Стиль</label>
+            <select id="motionStyleSelect"><option value="minimal">Minimal</option><option value="financial">Financial</option><option value="tech-ui">Tech UI</option><option value="editorial">Editorial</option><option value="custom">Custom</option></select>
+            <label for="motionIntensitySelect">Интенсивность</label>
+            <select id="motionIntensitySelect"><option value="minimal">Минимальная</option><option value="balanced" selected>Сбалансированная</option><option value="expressive">Выразительная</option></select>
+          </details>
+          <label id="motionIntentLabel" for="motionIntentInput">Запрос для автоматической сборки</label>
+          <textarea id="motionIntentInput" rows="3" maxlength="2000" placeholder="Что важно объяснить? Чего не перекрывать? Какие правила учесть?"></textarea>
+          <div class="motion-director-actions"><button class="btn btn-primary" id="motionDesignButton" type="button" disabled>Создать сцены и финальный ролик</button><button class="btn motion-stop-button" id="motionCancelButton" type="button" hidden>Остановить сборку</button></div>
           <div class="motion-progress" id="motionProgress" hidden><progress id="motionProgressBar" max="100" value="0"></progress><span id="motionProgressLabel" role="status" aria-live="polite"></span></div>
-          <div class="motion-message-form"><label for="motionMessageInput">Правка или уточнение</label><textarea id="motionMessageInput" rows="3" maxlength="4000" placeholder="Например: сделай сравнение проще и не перекрывай лицо"></textarea><button class="btn" id="motionSendMessageButton" type="button" disabled>Отправить режиссёру</button></div>
+          <div class="motion-message-form" id="motionMessageForm"><label for="motionMessageInput">Изменить результат или исключить сцену</label><textarea id="motionMessageInput" rows="3" maxlength="4000" placeholder="Например: упрости сравнение; исключи сцену про подвал. После запроса ролик пересоберётся автоматически."></textarea><button class="btn" id="motionSendMessageButton" type="button" disabled>Изменить и пересобрать</button></div>
           <div class="motion-history" id="motionHistory" aria-live="polite"></div>
           <div id="motionError" class="motion-error" role="alert" hidden></div>
         </aside>
@@ -2837,7 +2850,7 @@ function resetSilenceEditor(hide = false) {
   if (status) silenceSetStatus('Анализ не запускался.', 'idle');
   const enabled = document.getElementById('silenceTrimEnabled');
   if (enabled) enabled.checked = false;
-  const defaults = {silenceThreshold:'-42', silenceMinMs:'500', silencePreMs:'120', silencePostMs:'120'};
+  const defaults = {silenceThreshold:'-50', silenceMinMs:'700', silencePreMs:'300', silencePostMs:'300'};
   Object.entries(defaults).forEach(([id, value]) => {
     const input = document.getElementById(id);
     if (input) input.value = value;
@@ -2990,15 +3003,22 @@ function queueSilenceSettingsRefresh() {
   if (!silenceAnalysis || !silenceAnalysis.audio_available) return;
   clearTimeout(silenceSettingsTimer);
   silenceSettingsTimer = setTimeout(() => {
-    const selected = selectedSilenceCut();
-    const anchor = selected ? (selected.start_ms + selected.end_ms) / 2 : 0;
     saveSilenceUndo();
-    const preserved = silenceCuts.filter(c => c.origin !== 'auto');
-    silenceCuts = preserved.concat(deriveSilenceCandidates()).sort((a, b) => a.start_ms - b.start_ms || a.end_ms - b.end_ms);
-    if (!silenceCuts.some(c => c.cut_id === silenceSelectedCutId)) selectNearestSilenceCut(anchor);
-    renderSilenceEditor();
+    refreshSilenceCutsFromSettings();
     silenceSetStatus(`Настройки применены. Разрезов: ${silenceCuts.length}.`, 'ready');
+    silenceSettingsTimer = null;
   }, 120);
+}
+
+function refreshSilenceCutsFromSettings() {
+  if (!silenceAnalysis || !silenceAnalysis.audio_available) return;
+  const selected = selectedSilenceCut();
+  const anchor = selected ? (selected.start_ms + selected.end_ms) / 2 : 0;
+  const preserved = silenceCuts.filter(c => c.origin !== 'auto');
+  silenceCuts = preserved.concat(deriveSilenceCandidates())
+    .sort((a, b) => a.start_ms - b.start_ms || a.end_ms - b.end_ms);
+  if (!silenceCuts.some(c => c.cut_id === silenceSelectedCutId)) selectNearestSilenceCut(anchor);
+  renderSilenceEditor();
 }
 
 function selectNearestSilenceCut(anchorMs) {
@@ -5074,6 +5094,11 @@ async function startMontage() {
   document.getElementById('montageErrorBox').classList.remove('active');
   document.getElementById('montageMontageErrorBox') && document.getElementById('montageMontageErrorBox').classList.remove('active');
   document.getElementById('montageResultsCard').classList.remove('active');
+  if (silenceSettingsTimer) {
+    clearTimeout(silenceSettingsTimer);
+    silenceSettingsTimer = null;
+  }
+  refreshSilenceCutsFromSettings();
   const form = new FormData();
   let hasText = false;
   const trimEnabled = document.getElementById('silenceTrimEnabled').checked;
@@ -5133,6 +5158,7 @@ async function startMontage() {
   form.append('min_zoom', 1 + (parseFloat(document.getElementById('minZoom').value || 12) / 100));
   form.append('camera_wobble', document.getElementById('cameraWobble').checked);
   form.append('autozoom', document.getElementById('montageAutozoom').checked);
+  form.append('autozoom_min_interval_seconds', document.getElementById('montageZoomMinInterval').value || '3');
   form.append('prepare_mirrored', document.getElementById('montagePrepareMirrored').checked);
   form.append('blur_banned_words', document.getElementById('montageBlurBannedWords').checked);
   form.append('propose_cover', document.getElementById('montageProposeCover').checked);
@@ -5524,6 +5550,7 @@ function renderOperations(state) {
       detailEl.textContent = main.error;
     } else if (main.progress == null) {
       pctEl.textContent = '…';
+      barEl.style.removeProperty('width');
       barWrap.classList.add('indeterminate');
       detailEl.textContent = [main.detail, main.warning].filter(Boolean).join(' · ') || opStatusLabel(main.status);
     } else {
@@ -5729,6 +5756,9 @@ async function refreshMontageResult() {
           <span class="badge" style="background:#23304a">Позиция: ${esc(tl.subtitle_position)}</span>
           <span class="badge" style="background:#23304a">Режим: ${esc(tl.subtitle_mode)}</span>
           ${resultOverlays.length ? `<span class="badge ok">Наложения: ${resultOverlays.length}</span>` : ''}
+          ${tl.silence_trim ? (tl.silence_trim.applied
+            ? `<span class="badge ok">Паузы удалены: ${tl.silence_trim.normalized_interval_count} · ${Math.round((tl.silence_trim.removed_duration_ms || 0) / 1000)} с</span>`
+            : `<span class="badge">Разрезы тишины не применены: ${esc(tl.silence_trim.reason || 'нет эффективных интервалов')}</span>`) : ''}
           ${tl.animation ? `<span class="badge up">Анимация таймлайна: ${esc(tl.animation.id)} (${tl.animation.start}s)</span>` : ''}
         </div>`;
         if (tl.zoom && tl.zoom.length) {
@@ -7031,7 +7061,7 @@ function changePublicationQueuePage(delta) {
 
 </script>
 <script src="/static/motion/motion-publish-adapter.js" defer></script>
-<script src="/static/motion/motion.js" defer></script>
+<script src="/static/motion/motion.js?v=20261031-1" defer></script>
 
 </body>
 </html>

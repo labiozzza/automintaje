@@ -195,19 +195,46 @@ class InjectCameraConfigTests(unittest.TestCase):
             self.assertEqual(cfg["render"]["camera"]["mode"], "live")
 
 
+class ZoomFrequencyTests(unittest.TestCase):
+    def test_auto_events_respect_minimum_interval_in_timecode_and_seconds(self):
+        events = [
+            {"timecode": "00:00.000", "percent": 0},
+            {"timecode": "00:02.900", "percent": 40},
+            {"time": 3.0, "percent": 50},
+            {"timecode": "00:06.000", "percent": 60},
+        ]
+        self.assertEqual(
+            engine_module.limit_zoom_event_frequency(events, 3.0),
+            [events[0], events[2], events[3]],
+        )
+
+    def test_missing_setting_defaults_to_three_seconds(self):
+        events = [
+            {"time": 0.0, "percent": 0},
+            {"time": 2.0, "percent": 30},
+            {"time": 3.0, "percent": 40},
+        ]
+        self.assertEqual(
+            engine_module.limit_zoom_event_frequency(events, None),
+            [events[0], events[2]],
+        )
+
 class SignatureTests(unittest.TestCase):
     def test_camera_params_change_signature(self):
         import app as app_module
 
         base = {"camera_mode": "live", "follow_strength": 0.3,
                 "lag_seconds": 0.4, "min_zoom": 1.12, "camera_wobble": False,
-                "autozoom": True}
+                "autozoom": True, "autozoom_min_interval_seconds": 3.0}
         same = dict(base)
         changed = dict(base, follow_strength=0.8)
+        changed_zoom_rate = dict(base, autozoom_min_interval_seconds=4.5)
         self.assertEqual(app_module._montage_signature(base),
                          app_module._montage_signature(same))
         self.assertNotEqual(app_module._montage_signature(base),
                             app_module._montage_signature(changed))
+        self.assertNotEqual(app_module._montage_signature(base),
+                            app_module._montage_signature(changed_zoom_rate))
 
     def test_validators(self):
         import app as app_module

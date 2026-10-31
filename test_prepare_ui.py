@@ -103,7 +103,7 @@ def main():
         disabled = page.evaluate("() => Array.from(document.querySelectorAll('.publish-target-checkbox:not(.publish-mirror-target)')).filter(c => c.disabled).map(c => c.value)")
         check("ready target enabled+checked", ready["d"] is False and ready["c"] is True, str(ready))
         check("preparation never disables targets", len(disabled) == 0, str(disabled))
-        check("prepare info shows done", "подготовлено" in page.text_content("#montagePrepareInfo").lower(),
+        check("prepare info shows done", "файлы готовы" in page.text_content("#montagePrepareInfo").lower(),
               page.text_content("#montagePrepareInfo"))
 
         # 4. level-3 folders of different targets collapse independently.

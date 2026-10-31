@@ -204,6 +204,7 @@ class DesignInput(StrictModel):
     user_intent: Optional[str] = Field(default=None, max_length=2000)
     style: Optional[Literal["minimal", "financial", "tech-ui", "editorial", "custom"]] = None
     intensity: Optional[Literal["minimal", "balanced", "expressive"]] = None
+    auto_produce: bool = False
 
 
 class MessageInput(StrictModel):
@@ -214,6 +215,14 @@ class MessageInput(StrictModel):
     user_intent: Optional[str] = Field(default=None, max_length=2000)
     style: Optional[Literal["minimal", "financial", "tech-ui", "editorial", "custom"]] = None
     intensity: Optional[Literal["minimal", "balanced", "expressive"]] = None
+    auto_produce: bool = False
+
+
+class AutoProduceInput(StrictModel):
+    expected_revision: int = Field(ge=1)
+    request_id: str = Field(min_length=1, max_length=100)
+    model: Optional[str] = Field(default=None, max_length=100)
+    confirm_takeovers: bool = False
 
 
 class ScenePatchInput(StrictModel):
@@ -255,15 +264,37 @@ class GenerateSceneInput(StrictModel):
         return self
 
 
+class SceneConceptUpdateInput(StrictModel):
+    expected_revision: int = Field(ge=1)
+    visual_concept: Dict[str, Any]
+    mode: Literal["overlay", "scene_takeover"]
+
+
+class SceneConceptReviseInput(StrictModel):
+    model: str = Field(min_length=3, max_length=100)
+    expected_revision: int = Field(ge=1)
+    request_id: str = Field(min_length=1, max_length=100)
+    instruction: str = Field(min_length=8, max_length=2000)
+
+    @field_validator("model")
+    @classmethod
+    def valid_reviser_model(cls, value):
+        value = value.strip()
+        if not re.fullmatch(r"[A-Za-z0-9_.-]+/[A-Za-z0-9_.:-]+", value):
+            raise ValueError("model must be provider/model")
+        return value
+
+
 class SceneArtifactReviewInput(StrictModel):
     expected_revision: int = Field(ge=1)
     scene_revision: int = Field(ge=1)
-    decision: Literal["accept", "reject"]
+    decision: Literal["accept", "accept_manual", "accept_takeover", "accept_takeover_manual", "reject"]
     request_id: str = Field(min_length=1, max_length=100)
 
 
 class ApproveInput(StrictModel):
     expected_revision: int = Field(ge=1)
+    confirm_takeovers: bool = False
 
 
 class PreviewInput(StrictModel):

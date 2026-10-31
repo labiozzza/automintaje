@@ -149,7 +149,7 @@ class SilenceRenderBypassTests(unittest.TestCase):
 
 @unittest.skipUnless(shutil.which("ffmpeg") and shutil.which("ffprobe"), "ffmpeg/ffprobe required")
 class FfmpegCutIntegrationTests(unittest.TestCase):
-    def test_session_target_fps_is_used_for_render_frame_snapping(self):
+    def test_analysis_target_fps_does_not_retime_effected_master(self):
         with tempfile.TemporaryDirectory() as temp:
             source = Path(temp) / "cfr-source.mp4"
             subprocess.run([
@@ -166,7 +166,8 @@ class FfmpegCutIntegrationTests(unittest.TestCase):
                 {
                     "silence_trim_enabled": True,
                     "silence_source_duration_ms": 2000,
-                    "silence_target_fps": "25/1",
+                    # Legacy analysis FPS must not override the effected master.
+                    "silence_target_fps": "29803/1000",
                     "silence_cuts": [{"cut_id":"fractional","start_ms":500,"end_ms":1000,"origin":"manual"}],
                 },
                 job_id="silence-target-fps",
@@ -176,9 +177,9 @@ class FfmpegCutIntegrationTests(unittest.TestCase):
                 log_cb=lambda *_: None,
             )
             self.assertTrue(metadata["applied"])
-            self.assertEqual(metadata["master_fps"], "25/1")
-            self.assertEqual(metadata["removed_duration_ms"], 480)
-            self.assertEqual(metadata["output_duration_ms"], 1520)
+            self.assertEqual(metadata["master_fps"], "30/1")
+            self.assertEqual(metadata["removed_duration_ms"], 500)
+            self.assertEqual(metadata["output_duration_ms"], 1500)
             probe = subprocess.run([
                 shutil.which("ffprobe"), "-v", "error", "-show_entries",
                 "stream=codec_type,r_frame_rate,avg_frame_rate,time_base,duration,duration_ts,nb_frames", "-show_format", "-of", "json", str(output),
@@ -187,10 +188,10 @@ class FfmpegCutIntegrationTests(unittest.TestCase):
             data = json.loads(probe.stdout)
             video = next(stream for stream in data["streams"] if stream["codec_type"] == "video")
             audio = next(stream for stream in data["streams"] if stream["codec_type"] == "audio")
-            self.assertEqual(video["r_frame_rate"], "25/1")
-            self.assertEqual(int(video["nb_frames"]), 38)
-            self.assertAlmostEqual(int(video["nb_frames"]) / 25.0, metadata["output_duration_ms"] / 1000.0, delta=1 / 25)
-            self.assertLess(abs(int(video["nb_frames"]) / 25.0 - float(audio["duration"])), 1 / 48000 + 0.002)
+            self.assertEqual(video["r_frame_rate"], "30/1")
+            self.assertEqual(int(video["nb_frames"]), 45)
+            self.assertAlmostEqual(int(video["nb_frames"]) / 30.0, metadata["output_duration_ms"] / 1000.0, delta=1 / 30)
+            self.assertLess(abs(int(video["nb_frames"]) / 30.0 - float(audio["duration"])), 1 / 48000 + 0.002)
 
     def test_cut_ending_at_analyzed_duration_clips_to_normalized_master_frames(self):
         with tempfile.TemporaryDirectory() as temp:

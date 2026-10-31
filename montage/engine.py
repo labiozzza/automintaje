@@ -426,6 +426,45 @@ def format_timecode(t: float) -> str:
     return f"{m:02d}:{s:02d}.{ms:03d}"
 
 
+def limit_zoom_event_frequency(events: list[dict[str, Any]], minimum_interval_seconds: float) -> list[dict[str, Any]]:
+    """Keep automatic zoom events at least the configured time apart."""
+    try:
+        minimum = max(0.0, float(minimum_interval_seconds))
+    except (TypeError, ValueError):
+        minimum = 3.0
+
+    def event_time(event: dict[str, Any]) -> float | None:
+        value = event.get("time")
+        if value is not None:
+            try:
+                parsed = float(value)
+                return parsed if math.isfinite(parsed) else None
+            except (TypeError, ValueError):
+                pass
+        value = event.get("timecode")
+        if not isinstance(value, str):
+            return None
+        try:
+            parts = [float(part) for part in value.split(":")]
+            if not 1 <= len(parts) <= 3 or not all(math.isfinite(part) for part in parts):
+                return None
+            return sum(part * (60 ** (len(parts) - index - 1)) for index, part in enumerate(parts))
+        except ValueError:
+            return None
+
+    parsed = [(event_time(event), index, event) for index, event in enumerate(events) if isinstance(event, dict)]
+    parsed.sort(key=lambda item: (float("inf") if item[0] is None else item[0], item[1]))
+    kept: list[dict[str, Any]] = []
+    last_time: float | None = None
+    for timestamp, _index, event in parsed:
+        if timestamp is None:
+            kept.append(event)
+        elif last_time is None or timestamp - last_time >= minimum:
+            kept.append(event)
+            last_time = timestamp
+    return kept
+
+
 def ffprobe(path: Path) -> dict[str, Any]:
     result = subprocess.run(
         [shutil.which("ffprobe") or "ffprobe", "-v", "error", "-show_entries",
@@ -766,10 +805,12 @@ def _apply_silence_edl(
         nominal_fps = parse_frame_rate(video.get("r_frame_rate") or video.get("avg_frame_rate"))
     except ValueError:
         nominal_fps = fps
-    target_rate = str(options.get("silence_target_fps") or "").strip()
-    if target_rate:
-        fps = parse_frame_rate(target_rate)
-    normalize_cfr = fps != nominal_fps or (bool(target_rate) and fps != nominal_fps)
+    # Cuts are specified in source milliseconds, but the effected master may
+    # have been re-encoded at a different rate than the analyzed upload. Never
+    # reuse the analysis session's FPS here: doing so can retime the rendered
+    # video while leaving its audio on the master timeline, causing cumulative
+    # A/V drift. Use the actual master stream rates only.
+    normalize_cfr = fps != nominal_fps
     if not normalize_cfr:
         try:
             total_frames = int(video.get("nb_frames") or 0)
@@ -1193,6 +1234,14 @@ def render_montage(
 
     zoom_config_path = workdir / "zoom_timeline_config.json"
     manual_timeline = False
+    if zoom_config_path.exists() and bool(options.get("autozoom", False)) and not zoom_override:
+        cfg = json.loads(zoom_config_path.read_text(encoding="utf-8"))
+        zoom_cfg = (cfg.get("render") or {}).get("zoom") or {}
+        events = zoom_cfg.get("timeline")
+        if isinstance(events, list):
+            zoom_cfg["timeline"] = limit_zoom_event_frequency(
+                events, options.get("autozoom_min_interval_seconds", 3.0))
+            zoom_config_path.write_text(json.dumps(cfg, ensure_ascii=False), encoding="utf-8")
     if zoom_override not in (None, [], "") and zoom_config_path.exists():
         cfg = json.loads(zoom_config_path.read_text(encoding="utf-8"))
         events = []

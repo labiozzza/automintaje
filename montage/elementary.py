@@ -4,7 +4,9 @@ from __future__ import annotations
 
 import json
 import os
+import random
 import re
+import secrets
 import shutil
 import subprocess
 import threading
@@ -25,17 +27,33 @@ MAX_REFERENCE_BYTES = 12 * 1024 * 1024
 MAX_IMAGE_PIXELS = 30_000_000
 ANSI_ESCAPE_RE = re.compile(r"\x1B(?:[@-Z\\-_]|\[[0-?]*[ -/]*[@-~])")
 _VARIANT_ART_DIRECTIONS = (
-    "Cinematic editorial photography, low camera angle, deep navy shadows, restrained gold details, dramatic side lighting.",
-    "Bright flat-vector illustration made from geometric shapes, overhead composition, coral, cobalt and mint palette.",
-    "Tactile cut-paper collage, layered torn-paper shapes, warm yellow and blue, visible handmade paper texture.",
-    "Pastel 3D clay miniature, playful financial staircase made of simple blocks, soft shadows, lilac and peach palette.",
-    "Macro still-life photography of a notebook, calculator and a few coins, close crop, cool blue and silver palette.",
-    "Loose watercolor illustration of a growing plant beside a simple savings jar, pale green and cream, organic brush texture.",
-    "Top-down magazine still life with receipts, plant leaves and a wallet, warm terracotta and sage colors.",
-    "Bold architectural abstraction with three ascending platforms, saturated violet and orange, strong diagonal perspective.",
-    "Retro risograph print with visible grain and misregistered color shapes, red, teal and cream, poster-like composition.",
-    "Surreal studio photograph of translucent glass forms and flowing light, high contrast magenta and emerald palette.",
+    "A tactile cut-paper collage with torn edges, layered depth, and visible handmade paper fibers.",
+    "A monochrome linocut print with bold carved shapes, rough ink edges, and high-contrast negative space.",
+    "A soft 3D clay miniature with rounded forms, studio shadows, and a playful handcrafted finish.",
+    "A cyanotype photogram with deep Prussian blue, pale silhouettes, and paper grain.",
+    "A saturated retro risograph print with misregistered color layers and coarse halftone texture.",
+    "Cinematic editorial photography with hard side lighting, shallow depth of field, and restrained color grading.",
+    "A high-key studio photograph with crisp diffused light, clean negative space, and one strong focal region.",
+    "An architectural miniature photographed from a steep overhead angle with precise long shadows.",
+    "A macro mixed-media close-up with embossed surfaces, shallow focus, and tactile material contrast.",
+    "A bold 16-bit pixel-art illustration with deliberate dithering, limited palette, and poster-like composition.",
 )
+
+
+def _random_variant_order(count: int, style_seed: str, namespace: str) -> list[int]:
+    order = list(range(max(0, int(count))))
+    random.Random("%s:%s" % (namespace, style_seed)).shuffle(order)
+    return order
+
+
+def _art_direction(index: int, style_seed: str, has_reference: bool) -> str:
+    if has_reference:
+        return (
+            "User-reference-led style: match the uploaded reference's medium, palette, lighting, material, and visual language. "
+            "Do not add a default money/finance look; vary only the composition needed to fit this variant's text."
+        )
+    order = _random_variant_order(len(_VARIANT_ART_DIRECTIONS), style_seed, "art-direction")
+    return _VARIANT_ART_DIRECTIONS[order[int(index) % len(order)]]
 
 
 def validate_reference(path: Path) -> tuple[int, int, str]:
@@ -247,11 +265,16 @@ _VARIANT_LAYOUTS = (
 )
 
 
-def overlay_exact_text(source: Path, text: str, output: Path, *, variant_index: int = 0) -> Path:
+def overlay_exact_text(source: Path, text: str, output: Path, *, variant_index: int = 0,
+                       style_seed: Optional[str] = None, reference_mode: bool = False) -> Path:
     """Render the same copy through one of ten visually distinct learning-card layouts."""
     if not text or not text.strip():
         raise ValueError("Текст для изображения не должен быть пустым")
-    theme = _VARIANT_LAYOUTS[int(variant_index) % len(_VARIANT_LAYOUTS)]
+    if reference_mode:
+        theme = _VARIANT_LAYOUTS[0]
+    else:
+        order = _random_variant_order(len(_VARIANT_LAYOUTS), str(style_seed or "elementary-default"), "card-layout")
+        theme = _VARIANT_LAYOUTS[order[int(variant_index) % len(order)]]
     title, items, cta = _memory_card_content(text)
     output = Path(output)
     output.parent.mkdir(parents=True, exist_ok=True)
@@ -285,10 +308,6 @@ def overlay_exact_text(source: Path, text: str, output: Path, *, variant_index: 
     body_indent = {"circle": 126, "square": 126, "giant": 154, "symbol": 154, "bar": 48, "none": 36}[theme["badge"]]
     body_top_offset = {"circle": 69, "square": 69, "giant": 102, "symbol": 102, "bar": 62, "none": 62}[theme["badge"]]
     row_widths = [inner_width - (theme["offset"] if index % 2 else 0) for index in range(len(items))]
-    financial_sequence = len(items) == 3 and {
-        _memory_label(item, i)[1] for i, item in enumerate(items)
-    } == {"more", "equal", "less"}
-
     # Shrink body type as needed so every original sentence remains on the card.
     max_content_bottom = VIDEO_HEIGHT - 330
     while body_size >= 24:
@@ -300,8 +319,6 @@ def overlay_exact_text(source: Path, text: str, output: Path, *, variant_index: 
             card_heights.append(max(154, body_top_offset + len(lines) * body_line_height + 24))
         needed = top + 54 + len(title_lines) * title_line_height + 36
         needed += sum(card_heights) + max(0, len(card_heights) - 1) * 18
-        if financial_sequence:
-            needed += 150
         if cta:
             needed += max(110, len(_wrap_lines(cta, cta_font, draw, inner_width - 64)) * 36 + 58)
         if needed <= max_content_bottom:
@@ -405,29 +422,6 @@ def overlay_exact_text(source: Path, text: str, output: Path, *, variant_index: 
             draw.rounded_rectangle((row_left, y + height - 3, row_left + row_width, y + height), radius=1, fill=(*accent, 255))
         y += height + 18
 
-    if financial_sequence:
-        summary_y = y - 1
-        chips = [
-            ("БОЛЬШЕ", "ПРОБЛЕМЫ", (54, 30), (207, 82, 75)),
-            ("РАВНО", "РАВНОВЕСИЕ", (42, 42), (207, 145, 42)),
-            ("МЕНЬШЕ", "ИЗОБИЛИЕ", (28, 56), (45, 145, 107)),
-        ]
-        chip_gap = 10
-        chip_width = (inner_width - chip_gap * 2) // 3
-        chip_height = 116
-        for i, (relation, outcome, bar_heights, color) in enumerate(chips):
-            left = inner_left + i * (chip_width + chip_gap)
-            tint = tuple(int(channel * 0.12 + 255 * 0.88) for channel in color)
-            draw.rounded_rectangle((left, summary_y, left + chip_width, summary_y + chip_height), radius=20, fill=(*tint, 255), outline=(*color, 180), width=2)
-            base_y = summary_y + 89
-            draw.line((left + 12, base_y, left + 65, base_y), fill=(104, 119, 138, 255), width=2)
-            first_height, second_height = bar_heights
-            draw.rounded_rectangle((left + 19, base_y - first_height, left + 37, base_y), radius=4, fill=(*color, 255))
-            draw.rounded_rectangle((left + 43, base_y - second_height, left + 61, base_y), radius=4, fill=(102, 139, 178, 255))
-            draw.text((left + 77, summary_y + 29), relation, font=summary_font, fill=(*color, 255))
-            draw.text((left + 77, summary_y + 54), outcome, font=label_font, fill=(42, 45, 54, 255))
-        y += chip_height + 18
-
     if cta:
         cta_lines = _wrap_lines(cta, cta_font, draw, inner_width - 74)
         cta_height = max(76, len(cta_lines) * 36 + 34)
@@ -472,13 +466,19 @@ def render_video(image_path: Path, output_path: Path, *, duration: int = VIDEO_S
     return output_path
 
 
-def write_brief(path: Path, *, exact_text: str, visual_direction: str, reference_path: Optional[Path], output_path: Path, index: int) -> Path:
-    """Write a bounded, server-owned brief consumed as untrusted agent input."""
+def write_brief(path: Path, *, exact_text: str, visual_direction: str, reference_path: Optional[Path],
+                output_path: Path, index: int, style_seed: Optional[str] = None) -> Path:
+    """Write a bounded brief; randomize art direction only when the user supplied no style reference."""
     visual_aid = _visual_aid_guidance(visual_direction)
+    has_reference = reference_path is not None
+    seed = str(style_seed or secrets.token_hex(16))
+    direction = _art_direction(index, seed, has_reference)
     payload = {
         "index": int(index),
         "variant_number": int(index) + 1,
-        "art_direction": _VARIANT_ART_DIRECTIONS[int(index) % len(_VARIANT_ART_DIRECTIONS)],
+        "art_direction": direction,
+        "style_source": "user_reference" if has_reference else "random_no_reference",
+        "style_seed": seed if not has_reference else None,
         "visual_direction": str(visual_direction),
         "visual_aid": visual_aid,
         "platform_safe_zone": {
@@ -492,7 +492,9 @@ def write_brief(path: Path, *, exact_text: str, visual_direction: str, reference
         "requirements": [
             "Create one distinct portrait 9:16 visual background.",
             "Make this variant composition and art medium strongly different from every other variant in the batch, not just a minor color change.",
-            "Follow the supplied art_direction for this variant; vary medium, palette, camera angle, focal object, and composition while preserving the user's concept.",
+            "If style_source is random_no_reference, this randomized art_direction is independent of text/topic and must be followed without inheriting any default/first-image or financial visual preset.",
+            "If style_source is user_reference, the uploaded reference is the sole style anchor; preserve its medium/palette/material and vary only composition as needed for this text.",
+            "Vary medium, palette, camera angle, and composition across the batch only when there is no user reference; do not introduce objects just because a style direction mentions them.",
             "Use visual_direction as scene guidance and the reference only as visual inspiration.",
             "Do not make a blank background or a plain text poster. Include a situation-appropriate illustration or visual aid from visual_aid; use a flow, comparison, simple chart, or icon diagram when it clarifies the idea.",
             "Compose the supporting illustration around the platform_safe_zone so app text remains centered, readable, and clear of Reels/Shorts controls.",

@@ -17,6 +17,51 @@ def main():
         page_errors = []
         page.on("pageerror", lambda error: page_errors.append(str(error)))
         page.goto(BASE_URL, wait_until="domcontentloaded")
+        safety = page.evaluate(
+            """() => {
+              const fields = ['silenceThreshold', 'silenceMinMs', 'silencePreMs', 'silencePostMs'];
+              const defaults = Object.fromEntries(fields.map(id => [id, document.getElementById(id).value]));
+              const savedFields = Object.fromEntries(fields.map(id => [id, document.getElementById(id).value]));
+              const savedAnalysis = silenceAnalysis;
+              const savedDismissed = silenceDismissed;
+              const savedCuts = silenceCuts;
+              const savedSelected = silenceSelectedCutId;
+              try {
+                silenceAnalysis = {
+                  source_duration_ms: 10000,
+                  audio_available: true,
+                  envelope_dbfs_x100: Array.from({length: 1000}, (_, index) =>
+                    index >= 200 && index < 400 ? -6000 : -2000),
+                };
+                silenceDismissed = new Set();
+                const cuts = deriveSilenceCandidates();
+                silenceCuts = cuts;
+                document.getElementById('silencePreMs').value = '500';
+                document.getElementById('silencePostMs').value = '500';
+                refreshSilenceCutsFromSettings();
+                return {
+                  defaults,
+                  zoomInterval: document.getElementById('montageZoomMinInterval').value,
+                  cuts: cuts.map(({start_ms, end_ms}) => ({start_ms, end_ms})),
+                  refreshed: silenceCuts.map(({start_ms, end_ms}) => ({start_ms, end_ms})),
+                };
+              } finally {
+                silenceAnalysis = savedAnalysis;
+                silenceDismissed = savedDismissed;
+                silenceCuts = savedCuts;
+                silenceSelectedCutId = savedSelected;
+                Object.entries(savedFields).forEach(([id, value]) => document.getElementById(id).value = value);
+                renderSilenceEditor();
+              }
+            }"""
+        )
+        assert safety["defaults"] == {
+            "silenceThreshold": "-50", "silenceMinMs": "700",
+            "silencePreMs": "300", "silencePostMs": "300",
+        }, safety
+        assert safety["zoomInterval"] == "3", safety
+        assert safety["cuts"] == [{"start_ms": 1700, "end_ms": 4300}], safety
+        assert safety["refreshed"] == [{"start_ms": 1500, "end_ms": 4500}], safety
         result = page.evaluate(
             """() => {
               const video = document.getElementById('projectPreviewVideo');

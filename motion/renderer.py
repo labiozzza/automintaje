@@ -107,6 +107,15 @@ class MotionRenderer:
             "renderMode": "preview" if preview else "full",
             "previewDurationMs": render_duration_ms,
         }
+        covered_intervals = [
+            (int(scene.get("start_ms") or 0), int(scene.get("end_ms") or 0))
+            for scene in props["scenes"]
+            if scene.get("review_status") == "accepted" and scene.get("effect_type") != "none"
+        ]
+        covered_intervals.extend(
+            (int(item.get("start_ms") or 0), int(item.get("end_ms") or 0))
+            for item in (extra_overlays or [])
+        )
         props_path = render_dir / "props.json"
         props_path.write_text(json.dumps(props, ensure_ascii=False, separators=(",", ":")), encoding="utf-8")
         operation_key = "%s:%s:%s" % (project_id, revision, output_job_id)
@@ -157,7 +166,7 @@ class MotionRenderer:
                     # Preview must be browser playable and is intentionally short.
                     if final_source != preview_path:
                         shutil.copy2(final_source, preview_path)
-                    quality = validate_composite(source_path, preview_path, render_duration_ms)
+                    quality = validate_composite(source_path, preview_path, render_duration_ms, covered_intervals)
                     project_dir = self.montage_work / ".motion" / "projects" / project_id
                     preview_dir = project_dir / "revisions" / ("%04d" % revision) / "previews"
                     preview_dir.mkdir(parents=True, exist_ok=True)
@@ -177,7 +186,7 @@ class MotionRenderer:
                     os.link(str(master_path), str(final_path))
                 if not preview_path.exists():
                     os.link(str(master_path), str(preview_path))
-                quality = validate_composite(source_path, final_path, duration_ms)
+                quality = validate_composite(source_path, final_path, duration_ms, covered_intervals)
                 if progress_cb:
                     progress_cb(96, "Проверка итогового видео и аудиодорожки")
                 result = {
@@ -411,10 +420,13 @@ class MotionRenderer:
         ffmpeg = shutil.which("ffmpeg") or "ffmpeg"
         command = [
             ffmpeg, "-hide_banner", "-loglevel", "error", "-y",
-            "-f", "lavfi", "-i", "color=c=black@0.0:s=%dx%d:r=%d/%d:d=%.6f" % (
+            "-f", "lavfi", "-i", "nullsrc=s=%dx%d:r=%d/%d:d=%.6f" % (
                 width, height, fps_num, fps_den, duration_ms / 1000.0,
             ),
-            "-vf", "format=yuva444p10le", "-c:v", "prores_ks", "-profile:v", "4",
+            # `color=black@0` may be up-converted to opaque YUVA on some FFmpeg
+            # builds. Set the alpha plane explicitly so empty Motion timelines
+            # can never black out the original video.
+            "-vf", "format=yuva444p10le,geq=lum=0:cb=512:cr=512:a=0", "-c:v", "prores_ks", "-profile:v", "4",
             "-pix_fmt", "yuva444p10le", "-an", str(output),
         ]
         try:
@@ -435,6 +447,9 @@ class MotionRenderer:
             path = Path(str(item.get("path") or ""))
             start_ms = int(item.get("start_ms") or 0)
             end_ms = int(item.get("end_ms") or 0)
+            mode = str(item.get("mode") or "")
+            if mode not in {"overlay", "scene_takeover"}:
+                raise MotionRenderError("Generated scene mode has no registered compositor")
             if path.is_symlink() or not path.is_file() or not (0 <= start_ms < end_ms <= duration_ms):
                 raise MotionRenderError("Generated scene overlay is missing or outside the source timeline")
             metadata = probe_video(path)
@@ -447,23 +462,32 @@ class MotionRenderer:
             generated_duration = float(metadata.get("duration_seconds") or 0)
             if abs(generated_duration - (end_ms - start_ms) / 1000.0) > max(0.08, 1.0 / source_fps + 0.01):
                 raise MotionRenderError("Generated scene overlay duration differs from its scene interval")
-            validated.append((path, start_ms, end_ms, str(item.get("scene_id") or "")))
+            validated.append((path, start_ms, end_ms, str(item.get("scene_id") or ""), mode))
 
         target = workdir / "overlay_with_generated_scenes.mov"
         ffmpeg = shutil.which("ffmpeg") or "ffmpeg"
         command = [ffmpeg, "-hide_banner", "-loglevel", "error", "-y", "-i", str(base_overlay)]
         filters = []
         current = "0:v"
-        for index, (path, start_ms, end_ms, _scene_id) in enumerate(validated, start=1):
+        for index, (path, start_ms, end_ms, _scene_id, mode) in enumerate(validated, start=1):
             command += ["-i", str(path)]
             start_s, end_s = start_ms / 1000.0, end_ms / 1000.0
             shifted = "generated_%d" % index
             combined = "combined_%d" % index
             filters.append("[%d:v]setpts=PTS+%.9f/TB[%s]" % (index, start_s, shifted))
-            filters.append(
-                "[%s][%s]overlay=shortest=0:eof_action=pass:format=auto:enable='between(t,%.9f,%.9f)'[%s]"
-                % (current, shifted, start_s, end_s, combined)
-            )
+            if mode == "scene_takeover":
+                # The scene renderer has already proven full-frame opacity and the
+                # user explicitly approved this mode. Overlaying that registered
+                # opaque source replaces picture only inside the fixed interval.
+                filters.append(
+                    "[%s][%s]overlay=shortest=0:eof_action=pass:format=auto:enable='between(t,%.9f,%.9f)'[%s]"
+                    % (current, shifted, start_s, end_s, combined)
+                )
+            else:
+                filters.append(
+                    "[%s][%s]overlay=shortest=0:eof_action=pass:format=auto:enable='between(t,%.9f,%.9f)'[%s]"
+                    % (current, shifted, start_s, end_s, combined)
+                )
             current = combined
         filters.append("[%s]format=yuva444p10le[outv]" % current)
         command += [
@@ -481,7 +505,7 @@ class MotionRenderer:
             )
         except Exception as exc:
             raise MotionRenderError("Не удалось скомпоновать generated scene layers") from exc
-        return target, [scene_id for _path, _start, _end, scene_id in validated]
+        return target, [scene_id for _path, _start, _end, scene_id, _mode in validated]
 
     @staticmethod
     def _duration(path: Path) -> float:

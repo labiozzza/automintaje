@@ -41,28 +41,48 @@ class ElementaryToolsTests(unittest.TestCase):
             reference_path=None,
             output_path=output,
             index=3,
+            style_seed="variant-job-a",
         )
         brief = json.loads(brief_path.read_text(encoding="utf-8"))
         self.assertEqual(brief["exact_overlay_text"], "Точная фраза!")
         self.assertEqual(brief["output_path"], str(output.resolve()))
         self.assertEqual(brief["platform_safe_zone"]["x_percent"], [12, 88])
-        self.assertIn("diagram", brief["requirements"][4])
+        self.assertTrue(any("diagram" in item for item in brief["requirements"]))
         self.assertTrue(any("Do not draw any text" in item for item in brief["requirements"]))
+        self.assertEqual(brief["style_source"], "random_no_reference")
+        self.assertEqual(brief["style_seed"], "variant-job-a")
 
-    def test_each_variant_has_its_own_art_direction(self):
-        first = elementary.write_brief(
-            self.root / "brief_1.json", exact_text="Текст", visual_direction="Идея",
-            reference_path=None, output_path=self.root / "out_1.png", index=0,
+    def test_no_reference_uses_a_random_seeded_nonfinancial_style_permutation(self):
+        briefs = [elementary.write_brief(
+            self.root / f"brief_{index}.json", exact_text="Затраты выше доходов", visual_direction="Затраты выше доходов",
+            reference_path=None, output_path=self.root / f"out_{index}.png", index=index, style_seed="random-job-a",
+        ) for index in range(elementary.VARIANT_COUNT)]
+        payloads = [json.loads(path.read_text(encoding="utf-8")) for path in briefs]
+        directions = [item["art_direction"] for item in payloads]
+        self.assertEqual(len(set(directions)), elementary.VARIANT_COUNT)
+        self.assertTrue(all(item["style_source"] == "random_no_reference" for item in payloads))
+        self.assertTrue(all(not any(word in direction.casefold() for word in ("money", "coin", "wallet", "calculator", "savings")) for direction in directions))
+        self.assertEqual([item["variant_number"] for item in payloads], list(range(1, elementary.VARIANT_COUNT + 1)))
+        other_job = elementary.write_brief(
+            self.root / "other_job.json", exact_text="Затраты выше доходов", visual_direction="Затраты выше доходов",
+            reference_path=None, output_path=self.root / "other_job.png", index=0, style_seed="random-job-b",
         )
-        second = elementary.write_brief(
-            self.root / "brief_2.json", exact_text="Текст", visual_direction="Идея",
-            reference_path=None, output_path=self.root / "out_2.png", index=1,
-        )
-        first_payload = json.loads(first.read_text(encoding="utf-8"))
-        second_payload = json.loads(second.read_text(encoding="utf-8"))
-        self.assertNotEqual(first_payload["art_direction"], second_payload["art_direction"])
-        self.assertEqual(first_payload["variant_number"], 1)
-        self.assertEqual(second_payload["variant_number"], 2)
+        self.assertNotEqual(json.loads(other_job.read_text(encoding="utf-8"))["art_direction"], directions[0])
+
+    def test_uploaded_reference_is_the_only_style_anchor(self):
+        reference = self.root / "reference.jpg"
+        Image.new("RGB", (120, 180), (10, 30, 170)).save(reference)
+        payloads = []
+        for index in range(3):
+            path = elementary.write_brief(
+                self.root / f"ref_brief_{index}.json", exact_text="Стильный текст", visual_direction="Стильный текст",
+                reference_path=reference, output_path=self.root / f"ref_out_{index}.png", index=index,
+                style_seed=f"reference-job-{index}",
+            )
+            payloads.append(json.loads(path.read_text(encoding="utf-8")))
+        self.assertTrue(all(item["style_source"] == "user_reference" for item in payloads))
+        self.assertEqual(len({item["art_direction"] for item in payloads}), 1)
+        self.assertTrue(all(item["reference_image_path"] == str(reference.resolve()) for item in payloads))
 
     def test_imagegen_uses_restricted_agent_and_validates_artifact(self):
         brief = self.root / "brief.json"
@@ -96,6 +116,23 @@ class ElementaryToolsTests(unittest.TestCase):
             with self.assertRaisesRegex(RuntimeError, "File not found") as raised:
                 elementary.run_imagegen(brief_path=brief, output_path=output, executable="opencode")
         self.assertNotIn("\x1b", str(raised.exception))
+
+    def test_imagegen_attaches_only_the_user_supplied_reference(self):
+        brief = self.root / "brief.json"
+        brief.write_text("{}", encoding="utf-8")
+        reference = self.root / "reference.png"
+        Image.new("RGB", (128, 192), "teal").save(reference)
+        output = self.root / "raw.png"
+
+        def fake_run(command, **_kwargs):
+            Image.new("RGB", (128, 192), "violet").save(output)
+            return subprocess.CompletedProcess(command, 0, stdout="generated", stderr="")
+
+        with mock.patch.object(elementary.opencode_client, "run_agent_command", side_effect=fake_run) as run:
+            elementary.run_imagegen(brief_path=brief, output_path=output, reference_path=reference, executable="opencode")
+        command = run.call_args.args[0]
+        file_arguments = [command[index + 1] for index, item in enumerate(command[:-1]) if item == "--file"]
+        self.assertEqual(file_arguments, [str(brief.resolve()), str(reference.resolve())])
 
     def test_overlay_composes_portrait_with_text_layer(self):
         source = self.root / "source.png"
@@ -149,7 +186,7 @@ class ElementaryToolsTests(unittest.TestCase):
         previews = []
         for index in range(10):
             output = self.root / f"variant_{index}.jpg"
-            elementary.overlay_exact_text(source, text, output, variant_index=index)
+            elementary.overlay_exact_text(source, text, output, variant_index=index, style_seed="layout-random-job")
             with Image.open(output) as image:
                 previews.append(image.convert("RGB").resize((54, 96)))
         pairwise_means = [
@@ -220,13 +257,15 @@ class ElementaryApiTests(unittest.TestCase):
         })
 
     def test_generation_api_runs_mocked_agent_and_persists_exact_copy(self):
+        generated_briefs = []
         with (
             mock.patch.object(app_module, "ELEMENTARY_ROOT", self.elementary_root),
             mock.patch.object(app_module, "ELEMENTARY_JOBS", {}),
             mock.patch.object(app_module, "ELEMENTARY_TASKS", {}),
             mock.patch.object(app_module.elementary_tools, "VARIANT_COUNT", 1),
         ):
-            def fake_imagegen(*, output_path, **_kwargs):
+            def fake_imagegen(*, brief_path, output_path, **_kwargs):
+                generated_briefs.append(json.loads(Path(brief_path).read_text(encoding="utf-8")))
                 Image.new("RGB", (128, 192), "navy").save(output_path)
                 return output_path
 
@@ -249,6 +288,8 @@ class ElementaryApiTests(unittest.TestCase):
             self.assertEqual(len(state["images"]), 1)
             self.assertTrue((self.elementary_root / job_id / "image_01.jpg").is_file())
             agent.assert_called_once()
+            self.assertEqual(generated_briefs[0]["style_source"], "random_no_reference")
+            self.assertEqual(generated_briefs[0]["style_seed"], job_id)
 
     def test_generation_rejects_non_loopback_before_creating_job(self):
         with mock.patch.object(app_module, "ELEMENTARY_ROOT", self.elementary_root):

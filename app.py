@@ -2118,7 +2118,7 @@ def _save_montage_job(job_id: str) -> None:
 _MIRROR_VARIANT_DIR = "variants_mirrored"
 
 _MONTAGE_SIGNATURE_KEYS = (
-    "mirror_horizontal", "face_tracking", "autozoom", "subtitles",
+    "mirror_horizontal", "face_tracking", "autozoom", "autozoom_min_interval_seconds", "subtitles",
     "subtitle_mode", "subtitle_position", "subtitle_x", "subtitle_y",
     "subtitle_scale", "subtitle_box", "subtitle_font",
     "blur_banned_words", "edge_mode", "overlays", "animation", "animations",
@@ -4572,6 +4572,7 @@ async def _run_elementary_generation(job_id: str) -> None:
                 if state.get("reference_filename") else None,
                 output_path=raw_path,
                 index=index,
+                style_seed=job_id,
             )
             await asyncio.to_thread(
                 elementary_tools.run_imagegen,
@@ -4587,6 +4588,8 @@ async def _run_elementary_generation(job_id: str) -> None:
                 state["exact_text"],
                 image_path,
                 variant_index=index,
+                style_seed=job_id,
+                reference_mode=bool(state.get("reference_filename")),
             )
             raw_path.unlink(missing_ok=True)
             brief_path.unlink(missing_ok=True)
@@ -5238,6 +5241,7 @@ async def start_montage(
     subtitle_font: Optional[str] = Form(None),
     face_tracking: bool = Form(False),
     autozoom: bool = Form(False),
+    autozoom_min_interval_seconds: float = Form(3.0),
     camera_mode: str = Form(""),
     follow_strength: float = Form(30.0),
     lag_seconds: float = Form(0.4),
@@ -5265,6 +5269,8 @@ async def start_montage(
 ):
     silence_request = None
     validated_silence_cuts: list[dict[str, Any]] = []
+    autozoom_min_interval_seconds = _validate_float_range(
+        autozoom_min_interval_seconds, 0.5, 30.0, 3.0, "autozoom_min_interval_seconds")
     if silence_trim_enabled:
         if not silence_analysis_id or video is not None or project_id:
             return _silence_problem(
@@ -5557,6 +5563,7 @@ async def start_montage(
         "subtitle_font": subtitle_font,
         "face_tracking": face_tracking,
         "autozoom": autozoom,
+        "autozoom_min_interval_seconds": autozoom_min_interval_seconds,
         "camera_mode": _validate_camera_mode(camera_mode, face_tracking),
         "follow_strength": _validate_float_range(
             follow_strength, 0.0, 100.0, 30.0, "follow_strength") / 100.0,
@@ -5589,7 +5596,6 @@ async def start_montage(
         "silence_cuts": validated_silence_cuts if silence_trim_enabled else [],
         "silence_source_duration_ms": int(analysis_handoff.get("source_duration_ms") or 0) if analysis_handoff else 0,
         "silence_source_sha256": str(analysis_handoff.get("source_sha256") or "") if analysis_handoff else "",
-        "silence_target_fps": str(analysis_handoff.get("fps") or "") if analysis_handoff else "",
     }
     jobs[job_id]["params"] = params
     _save_montage_job(job_id)
