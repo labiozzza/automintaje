@@ -5108,6 +5108,53 @@ async def analyze_montage_silence(request: Request):
         raise
 
 
+@app.post("/api/montage/photo-plan")
+async def montage_ai_photo_plan(
+    photos: list[UploadFile] = File(default=[]),
+    frames: list[UploadFile] = File(default=[]),
+    segments_json: str = Form("[]"),
+    srt_text: str = Form(""),
+    duration: float = Form(...),
+    video_width: int = Form(...),
+    video_height: int = Form(...),
+    model: str = Form(""),
+):
+    """AI proposes placements; no timeline, job or media file is mutated."""
+    from montage import photo_director
+
+    if not 1 <= len(photos) <= photo_director.MAX_PHOTOS:
+        raise HTTPException(422, f"Допустимо от 1 до {photo_director.MAX_PHOTOS} фото")
+    if not 1 <= len(frames) <= photo_director.MAX_FRAMES:
+        raise HTTPException(422, "Нужны 1–4 кадра видео")
+    photo_data = []
+    total_bytes = 0
+    for upload in photos:
+        content = await upload.read(photo_director.MAX_BYTES_PER_PHOTO + 1)
+        if not content or len(content) > photo_director.MAX_BYTES_PER_PHOTO:
+            raise HTTPException(422, "Фото превышает 20 МБ или пустое")
+        total_bytes += len(content)
+        if total_bytes > 70 * 1024 * 1024:
+            raise HTTPException(422, "Суммарный размер фото превышает 70 МБ")
+        photo_data.append((upload.filename or "photo", content))
+    frame_data = []
+    for upload in frames:
+        content = await upload.read(2 * 1024 * 1024 + 1)
+        if not content or len(content) > 2 * 1024 * 1024:
+            raise HTTPException(422, "Слишком большой или пустой кадр видео")
+        frame_data.append(content)
+    selected_model = _normalize_ai_model(model)
+    try:
+        return await asyncio.to_thread(
+            photo_director.plan_photo_inserts, photo_data, frame_data,
+            segments_json, srt_text[:60000], duration,
+            video_width, video_height, selected_model,
+        )
+    except ValueError as exc:
+        raise HTTPException(422, str(exc)) from exc
+    except opencode_client.OpenCodeError as exc:
+        raise HTTPException(502, f"Ошибка AI-расстановки: {exc}") from exc
+
+
 @app.post("/api/montage/render")
 async def start_montage(
     request: Request,
@@ -5341,6 +5388,21 @@ async def start_montage(
             }
             overlay_kind = str(raw.get("kind") or "")
             if overlay_kind == "image":
+                alternate = raw.get("mirror_layout")
+                if alternate is not None:
+                    if not isinstance(alternate, dict):
+                        raise HTTPException(400, "Неверная геометрия отражённого фото")
+                    try:
+                        mx, my, ms = float(alternate["x"]), float(alternate["y"]), int(alternate["size"])
+                    except (KeyError, ValueError, TypeError):
+                        raise HTTPException(400, "Неверная геометрия отражённого фото")
+                    if not all(math.isfinite(v) for v in (mx, my)):
+                        raise HTTPException(400, "Неверная геометрия отражённого фото")
+                    overlay["mirror_layout"] = {
+                        "x": round(max(0.0, min(1.0, mx)), 4),
+                        "y": round(max(0.0, min(1.0, my)), 4),
+                        "size": max(20, min(1200, ms)),
+                    }
                 try:
                     file_index = int(raw.get("file_index"))
                     upload = overlay_uploads[file_index]

@@ -918,6 +918,14 @@ def _apply_silence_edl(
     return output, metadata
 
 
+def _overlay_layout_for_render(raw: dict[str, Any], mirrored: bool) -> dict[str, Any]:
+    """Select image placement geometry without changing the image orientation."""
+    alternate = raw.get("mirror_layout")
+    if mirrored and raw.get("kind") == "image" and isinstance(alternate, dict):
+        return alternate
+    return raw
+
+
 def render_montage(
     *,
     job_id: str,
@@ -1359,13 +1367,16 @@ def render_montage(
             continue
         start = max(0.0, float(raw.get("start") or 0.0))
         end = max(start + 0.05, float(raw.get("end") if raw.get("end") is not None else 86400.0))
+        # An AI photograph may use a separately approved composition in
+        # the mirrored version; the photo pixels themselves are never flipped.
+        render_layout = _overlay_layout_for_render(raw, do_mirror)
         overlay = {
             "uid": str(raw.get("uid") or f"overlay-{index + 1}"),
             "start": start,
             "end": end,
-            "x": max(0.0, min(1.0, float(raw.get("x") if raw.get("x") is not None else 0.5))),
-            "y": max(0.0, min(1.0, float(raw.get("y") if raw.get("y") is not None else 0.5))),
-            "size": max(20, min(1200, int(raw.get("size") or 180))),
+            "x": max(0.0, min(1.0, float(render_layout.get("x") if render_layout.get("x") is not None else 0.5))),
+            "y": max(0.0, min(1.0, float(render_layout.get("y") if render_layout.get("y") is not None else 0.5))),
+            "size": max(20, min(1200, int(render_layout.get("size") or 180))),
             "z_index": int(raw.get("z_index") if raw.get("z_index") is not None else index),
             "motion": "static",
             "offset_x": 0,

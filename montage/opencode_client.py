@@ -308,6 +308,7 @@ def _run_attempt(
     hard_timeout: float,
     attempt: int,
     on_activity: Callable[[int], None],
+    attachments: tuple[Path, ...] = (),
 ) -> dict[str, Any]:
     with tempfile.TemporaryDirectory(prefix="montage-opencode-") as temporary:
         Path(temporary, "opencode.json").write_text(json.dumps({
@@ -316,7 +317,8 @@ def _run_attempt(
             "share": "disabled",
         }), encoding="utf-8")
         proc = subprocess.Popen(
-            [executable, "run", "--pure", "-m", model, "--format", "json", prompt],
+            [executable, "run", "--pure", "-m", model, "--format", "json"]
+            + [arg for file in attachments for arg in ("--file", str(file))] + [prompt],
             cwd=Path(temporary),
             env=allowed_env,
             stdout=subprocess.PIPE,
@@ -417,6 +419,7 @@ def ask_json(
     hard_timeout: Optional[float] = None,
     total_budget: Optional[float] = None,
     retries: int = 1,
+    attachments: Optional[list[Path]] = None,
     progress_callback: Optional[Callable[[dict[str, Any]], None]] = None,
 ) -> dict[str, Any]:
     if len(prompt) > 60_000:
@@ -478,6 +481,7 @@ def ask_json(
                 idle_timeout=min(idle_timeout, remaining),
                 hard_timeout=min(hard_timeout, remaining),
                 attempt=attempt,
+                attachments=tuple(Path(file).resolve() for file in (attachments or [])),
                 on_activity=lambda count, number=attempt: report(
                     "activity", number, f"Модель отвечает, получено событий: {count}"
                 ),

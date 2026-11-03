@@ -1478,13 +1478,42 @@ input[type="file"]::file-selector-button:hover { border-color:var(--accent); }
             <div id="projectPreviewMarkers"></div>
             <div id="projectPreviewPlayhead" class="keybar-playhead"></div>
           </div>
+          <div id="aiPhotoModule" style="border:1px solid var(--border);border-radius:10px;padding:12px;margin:10px 0;display:grid;gap:8px">
+            <strong>AI фото-вставки</strong>
+            <div style="font-size:12px;color:var(--text2)">Загрузите фотографии — модель выберет подходящие по смыслу, расставит по времени и рассчитает обычную и отражённую композиции. Все вставки появятся на стандартном таймлайне.</div>
+            <div style="display:flex;gap:8px;flex-wrap:wrap">
+              <input id="aiPhotoUpload" type="file" accept="image/png,image/jpeg,image/webp" multiple onchange="addAiPhotoFiles(this.files)" style="max-width:250px">
+              <button type="button" class="btn btn-small" onclick="clearAiPhotoFiles()">Очистить список</button>
+              <button type="button" id="aiPhotoGenerateBtn" class="btn btn-small" onclick="runAiPhotoDirector()">Расставить фото с ИИ</button>
+            </div>
+            <div id="aiPhotoList" style="font-size:11px;color:var(--text2);word-break:break-word"></div>
+            <div id="aiPhotoStatus" role="status" style="font-size:12px;color:var(--text2)">Модель: выбранная в настройках ИИ, по умолчанию GPT-6 Luna</div>
+          </div>
           <div class="overlay-track" id="overlayTrack">
+            <div id="aiPhotoModule" style="border:1px solid var(--border);border-radius:10px;padding:12px;margin:10px 0;display:grid;gap:8px">
+              <strong>AI фото-вставки</strong>
+              <div class="toggle-desc">Модель подберёт фотографии по речи и кадрам видео. Результат появится на обычном таймлайне и останется редактируемым.</div>
+              <div style="display:flex;gap:8px;flex-wrap:wrap;align-items:center">
+                <input id="aiPhotoUpload" type="file" accept="image/png,image/jpeg,image/webp" multiple onchange="addAiPhotoFiles(this.files)" style="max-width:250px">
+                <select id="aiPhotoModel" aria-label="Модель для расстановки фотографий"><option value="openrouter/openai/gpt-6-luna">openrouter/openai/gpt-6-luna (GPT-6 Luna)</option></select>
+                <button type="button" class="btn btn-small" onclick="clearAiPhotoFiles()">Очистить список</button>
+                <button type="button" id="aiPhotoGenerateBtn" class="btn btn-small" onclick="runAiPhotoDirector()">Расставить фото с ИИ</button>
+              </div>
+              <div id="aiPhotoList" class="toggle-desc"></div>
+              <div id="aiPhotoStatus" class="toggle-desc" role="status" aria-live="polite">Модель по умолчанию: GPT-6 Luna</div>
+            </div>
             <div class="overlay-timeline-wrap">
               <div class="overlay-timeline" id="overlayTimeline"><div class="overlay-timeline-empty">Добавьте картинку кнопкой +</div></div>
               <input id="montageOverlayUpload" type="file" accept="image/png,image/jpeg,image/webp" multiple hidden onchange="handleOverlayUpload(this.files)">
             </div>
             <div class="overlay-inspector" id="overlayInspector">
-              <div class="overlay-inspector-head"><strong id="overlayInspectorName">Наложение</strong></div>
+              <div class="overlay-inspector-head"><strong id="overlayInspectorName">Наложение</strong>
+                <label style="font-size:12px">Редактировать композицию
+                  <select id="overlayVariantSelect" onchange="setOverlayLayoutVariant(this.value)">
+                    <option value="normal">Обычная</option><option value="mirrored">Отражённая</option>
+                  </select>
+                </label>
+              </div>
               <div class="overlay-inspector-grid">
                 <div class="setting-group"><label>Начало, сек</label><input type="number" id="overlayStart" min="0" step="0.05" oninput="updateSelectedOverlayFromInputs()"></div>
                 <div class="setting-group"><label>Конец, сек</label><input type="number" id="overlayEnd" min="0.05" step="0.05" oninput="updateSelectedOverlayFromInputs()"></div>
@@ -4147,6 +4176,16 @@ function syncAnimationPreview() {
 let montageOverlays = [];
 let selectedOverlayUid = '';
 let overlaySequence = 0;
+let overlayLayoutVariant = 'normal';
+function overlayGeometry(overlay) {
+  if (overlayLayoutVariant !== 'mirrored') return overlay;
+  if (!overlay.mirror_layout) overlay.mirror_layout = {x:overlay.x, y:overlay.y, size:overlay.size};
+  return overlay.mirror_layout;
+}
+function setOverlayLayoutVariant(value) {
+  overlayLayoutVariant = value === 'mirrored' ? 'mirrored' : 'normal';
+  renderOverlayEditor();
+}
 const overlayManifestCache = new Map();
 
 function montageOverlayDuration() {
@@ -4242,7 +4281,7 @@ function updateSelectedOverlayFromInputs() {
   if (Number.isFinite(startValue)) overlay.start = clamp(startValue, 0, Math.max(0, duration - .05));
   if (Number.isFinite(endValue)) overlay.end = clamp(endValue, overlay.start + .05, duration);
   if (overlay.end <= overlay.start) overlay.end = Math.min(duration, overlay.start + .05);
-  if (Number.isFinite(sizeValue)) overlay.size = clamp(Math.round(sizeValue), 20, 1200);
+  if (Number.isFinite(sizeValue)) overlayGeometry(overlay).size = clamp(Math.round(sizeValue), 20, 1200);
   renderOverlayPreview();
   renderOverlayTimeline();
   updateOverlayInspector(false);
@@ -4256,16 +4295,19 @@ function updateOverlayInspector(writeInputs = true) {
     return;
   }
   document.getElementById('overlayInspectorName').textContent = overlay.name;
+  const variant = document.getElementById('overlayVariantSelect');
+  if (variant) variant.value = overlayLayoutVariant;
+  const layout = overlayGeometry(overlay);
   if (writeInputs) {
     const duration = montageOverlayDuration();
     document.getElementById('overlayStart').max = String(Math.max(0, duration - .05));
     document.getElementById('overlayEnd').max = String(duration);
     document.getElementById('overlayStart').value = overlay.start.toFixed(2);
     document.getElementById('overlayEnd').value = overlay.end.toFixed(2);
-    document.getElementById('overlaySize').value = String(overlay.size);
+    document.getElementById('overlaySize').value = layout.size;
   }
   document.getElementById('overlayPosition').textContent =
-    `X ${overlay.x.toFixed(2)} · Y ${overlay.y.toFixed(2)} · слой ${overlay.z_index + 1}`;
+    `X ${layout.x.toFixed(2)} · Y ${layout.y.toFixed(2)} · слой ${overlay.z_index + 1}`;
 }
 
 function overlayLaneMap() {
@@ -4315,7 +4357,7 @@ function mountOverlayPreviewItem(item, uid) {
 
   function beginPinch(overlay) {
     const values = [...pointers.values()];
-    gesture = {mode:'pinch', startDistance:pointerDistance(values), startSize:overlay.size, armed:false};
+    gesture = {mode:'pinch', startDistance:pointerDistance(values), startSize:overlayGeometry(overlay).size, armed:false};
     trash.classList.remove('active', 'armed');
   }
 
@@ -4334,11 +4376,11 @@ function mountOverlayPreviewItem(item, uid) {
       const centerX = rect.left + rect.width / 2;
       const centerY = rect.top + rect.height / 2;
       gesture = {
-        mode:'resize', centerX, centerY, startSize:overlay.size,
+        mode:'resize', centerX, centerY, startSize:overlayGeometry(overlay).size,
         startDistance:Math.max(1, Math.hypot(event.clientX - centerX, event.clientY - centerY)), armed:false,
       };
     } else {
-      gesture = {mode:'drag', x:event.clientX, y:event.clientY, overlayX:overlay.x, overlayY:overlay.y, armed:false};
+      gesture = {mode:'drag', x:event.clientX, y:event.clientY, overlayX:overlayGeometry(overlay).x, overlayY:overlayGeometry(overlay).y, armed:false};
     }
     renderOverlayTimeline();
     updateOverlayInspector();
@@ -4353,14 +4395,14 @@ function mountOverlayPreviewItem(item, uid) {
     if (pointers.size >= 2) {
       if (gesture.mode !== 'pinch') beginPinch(overlay);
       const distance = pointerDistance([...pointers.values()]);
-      if (gesture.startDistance > 0) overlay.size = clamp(Math.round(gesture.startSize * distance / gesture.startDistance), 20, 1200);
+      if (gesture.startDistance > 0) overlayGeometry(overlay).size = clamp(Math.round(gesture.startSize * distance / gesture.startDistance), 20, 1200);
     } else if (gesture.mode === 'resize') {
       const distance = Math.hypot(event.clientX - gesture.centerX, event.clientY - gesture.centerY);
-      overlay.size = clamp(Math.round(gesture.startSize * distance / gesture.startDistance), 20, 1200);
+      overlayGeometry(overlay).size = clamp(Math.round(gesture.startSize * distance / gesture.startDistance), 20, 1200);
       trash.classList.remove('active', 'armed');
     } else if (gesture.mode === 'drag') {
-      overlay.x = clamp(gesture.overlayX + (event.clientX - gesture.x) / rect.width, 0, 1);
-      overlay.y = clamp(gesture.overlayY + (event.clientY - gesture.y) / rect.height, 0, 1);
+      overlayGeometry(overlay).x = clamp(gesture.overlayX + (event.clientX - gesture.x) / rect.width, 0, 1);
+      overlayGeometry(overlay).y = clamp(gesture.overlayY + (event.clientY - gesture.y) / rect.height, 0, 1);
       const showTrash = event.clientY - gesture.y > 14;
       trash.classList.toggle('active', showTrash);
       const trashRect = trash.getBoundingClientRect();
@@ -4384,7 +4426,7 @@ function mountOverlayPreviewItem(item, uid) {
     const overlay = montageOverlays.find(entry => entry.uid === uid);
     if (pointers.size === 1 && overlay) {
       const remaining = [...pointers.values()][0];
-      gesture = {mode:'drag', x:remaining.x, y:remaining.y, overlayX:overlay.x, overlayY:overlay.y, armed:false};
+      gesture = {mode:'drag', x:remaining.x, y:remaining.y, overlayX:overlayGeometry(overlay).x, overlayY:overlayGeometry(overlay).y, armed:false};
     } else if (!pointers.size) {
       gesture = null;
     }
@@ -4397,6 +4439,7 @@ function renderOverlayPreview() {
   const layer = document.getElementById('overlayPreviewLayer');
   const video = document.getElementById('projectPreviewVideo');
   if (!layer || !video) return;
+  video.style.transform = overlayLayoutVariant === 'mirrored' ? 'scaleX(-1)' : '';
   const time = Number(video.currentTime) || 0;
   const sourceScale = video.videoWidth && video.videoHeight
     ? Math.min(video.clientWidth / video.videoWidth, video.clientHeight / video.videoHeight)
@@ -4429,11 +4472,12 @@ function renderOverlayPreview() {
       image.onload = renderOverlayPreview;
     }
     ratio = image.naturalWidth && image.naturalHeight ? image.naturalWidth / image.naturalHeight : 1;
-    const maxSize = Math.max(20, overlay.size * sourceScale);
+    const geometry = overlayGeometry(overlay);
+    const maxSize = Math.max(20, geometry.size * sourceScale);
     item.style.width = `${ratio >= 1 ? maxSize : maxSize * ratio}px`;
     item.style.height = `${ratio >= 1 ? maxSize / ratio : maxSize}px`;
-    item.style.left = `${overlay.x * 100}%`;
-    item.style.top = `${overlay.y * 100}%`;
+    item.style.left = `${geometry.x * 100}%`;
+    item.style.top = `${geometry.y * 100}%`;
     item.style.zIndex = String(overlay.z_index + 1);
     item.classList.toggle('selected', overlay.uid === selectedOverlayUid);
   }
@@ -5174,6 +5218,7 @@ async function startMontage() {
       x: overlay.x,
       y: overlay.y,
       size: overlay.size,
+      mirror_layout: overlay.mirror_layout || null,
       z_index: index,
     };
     form.append('overlay_files', overlay.file, overlay.file.name);
@@ -7152,6 +7197,7 @@ function changePublicationQueuePage(delta) {
 }
 
 </script>
+<script src="/static/ai-photo-timeline.js"></script>
 
 </body>
 </html>
