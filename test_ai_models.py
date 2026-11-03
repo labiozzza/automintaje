@@ -143,27 +143,6 @@ class BigpickleTitlesModelTests(unittest.TestCase):
         self.assertEqual(len(titles), 4)
 
 
-class MotionMontageHandoffTests(unittest.TestCase):
-    def test_completed_montage_is_accepted_as_motion_source(self):
-        with tempfile.TemporaryDirectory() as temporary:
-            result_video = Path(temporary) / "render.mp4"
-            result_video.write_bytes(b"fixture")
-            job_id = "montage-completed-fixture"
-            job = {
-                "id": job_id,
-                "kind": "montage",
-                "status": "completed",
-                "original_name": "IMG_9216.MOV",
-                "result": {"result_video": str(result_video)},
-            }
-            with mock.patch.dict(app_module.jobs, {job_id: job}), \
-                 mock.patch.object(app_module.montage_engine, "usable_video", return_value=True):
-                source = app_module._resolve_motion_source(job_id, "prefer_master")
-
-        self.assertEqual(source["path"], str(result_video.resolve()))
-        self.assertEqual(source["original_name"], "IMG_9216.MOV")
-
-
 class AutozoomModelPlanTests(unittest.TestCase):
     @staticmethod
     def groups(count):

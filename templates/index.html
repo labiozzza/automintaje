@@ -10,7 +10,6 @@
 <link rel="manifest" href="/manifest.json">
 <link rel="icon" href="/static/icons/icon.svg" type="image/svg+xml">
 <link rel="apple-touch-icon" href="/static/icons/icon-192.png">
-<link rel="stylesheet" href="/static/motion/motion.css?v=20261031-1">
 <title>Transcriber</title>
 <style>
 @font-face { font-family: 'ComfortaaPreview'; src: url('/font-assets/Comfortaa.ttf') format('truetype'); font-display: swap; }
@@ -1176,7 +1175,6 @@ input[type="file"]::file-selector-button:hover { border-color:var(--accent); }
   <div class="view-tabs">
     <button class="view-tab active" data-view="transcribe" onclick="switchView('transcribe')">Транскрибация</button>
     <button class="view-tab" data-view="montage" onclick="switchView('montage')">Автомонтаж</button>
-    <button class="view-tab" data-view="motion" onclick="switchView('motion')">Motion Graphics Plus</button>
     <button class="view-tab" data-view="animations" onclick="switchView('animations')">Анимации</button>
     <button class="view-tab" data-view="elementary" onclick="switchView('elementary')">Элементарные</button>
   </div>
@@ -1755,7 +1753,6 @@ input[type="file"]::file-selector-button:hover { border-color:var(--accent); }
 
           <div class="card-title" style="margin-top:20px">Публикация</div>
           <button class="btn btn-primary" id="openPublishWindowBtn" disabled onclick="openPublishWindow()">Открыть окно публикации</button>
-          <button class="btn" id="launchMotionBtn" type="button" disabled onclick="window.MotionUI && window.MotionUI.openFromMontage()" style="margin-left:8px">Передать Motion-режиссёру</button>
           <div class="publish-results" id="montagePublishResults"></div>
 
           <div class="card-title" style="margin-top:20px">Подготовка к публикации</div>
@@ -1823,77 +1820,6 @@ input[type="file"]::file-selector-button:hover { border-color:var(--accent); }
   </div>
   <div class="cover-zoom" id="montageCoverZoom" onclick="this.classList.remove('active')"><img id="montageCoverZoomImage" alt="Обложка крупно"></div>
 
-  <div id="viewMotion" class="view">
-    <div class="motion-page">
-      <section class="motion-topbar card">
-        <div>
-          <div class="motion-eyebrow">POST-PRODUCTION · MOTION DIRECTOR</div>
-          <h2>Motion Graphics Plus</h2>
-          <p class="toggle-desc">Смысловая графика поверх готового монтажа. Исходный ролик и его публикации не меняются.</p>
-        </div>
-        <div class="motion-project-pick">
-          <label for="motionProjectSelect">Motion-проект</label>
-          <select id="motionProjectSelect"><option value="">Выберите или создайте проект</option></select>
-          <button class="btn" type="button" id="motionReloadButton">Обновить</button>
-        </div>
-      </section>
-
-      <section class="motion-workspace">
-        <div class="motion-main-column">
-          <article class="card motion-source-card">
-            <div class="motion-card-head"><div><h3>Исходный монтаж</h3><span id="motionSourceMeta" class="toggle-desc">Выберите готовый ролик</span></div><span id="motionProjectStatus" class="motion-status-pill">Нет проекта</span></div>
-            <video id="motionSourceVideo" controls playsinline preload="metadata"></video>
-            <div class="motion-transport-row"><span id="motionSourceDuration"></span><button class="btn btn-small" type="button" id="motionCompareButton" disabled>До / после</button></div>
-            <div class="motion-preview-wrap" id="motionPreviewWrap" hidden><span class="motion-scene-caption">Предпросмотр выбранных сцен</span><video id="motionOutputVideo" controls playsinline preload="metadata"></video></div>
-          </article>
-
-          <article class="card motion-scenes-card">
-            <div class="motion-card-head">
-              <div><h3>Автоматическая сборка</h3><span id="motionRevisionLabel" class="toggle-desc">Сцены появятся после анализа</span></div>
-              <div class="motion-review-actions">
-                <button class="btn btn-primary" type="button" id="motionRenderButton" disabled>Создать графику и финальный ролик</button>
-              </div>
-            </div>
-            <div id="motionTimeline" class="motion-timeline" aria-label="Таймлайн сцен"></div>
-            <div id="motionAutopilotSummary" class="motion-autopilot-summary" role="status" aria-live="polite" hidden></div>
-            <div id="motionSceneList" class="motion-scene-list"><div class="motion-empty">Выберите готовый монтаж, чтобы автоматически создать графику и финальный ролик.</div></div>
-          </article>
-
-          <article class="card motion-output-card" id="motionOutputCard" hidden>
-            <div class="motion-card-head"><div><h3>Motion-версия</h3><span id="motionOutputMeta" class="toggle-desc"></span></div></div>
-            <video id="motionFinalVideo" controls playsinline preload="metadata"></video>
-            <div id="motionOutputAutopilotSummary" class="motion-autopilot-summary" role="status" aria-live="polite" hidden></div>
-            <div class="motion-output-actions"><a id="motionDownloadLink" class="btn" href="#" download>Скачать</a><button id="motionPublishButton" class="btn btn-primary" type="button">Открыть окно публикации</button></div>
-            <div class="motion-mirror-tools"><button id="motionMirrorButton" class="btn" type="button">Подготовить отражённую Motion-версию</button><span id="motionMirrorStatus" class="toggle-desc"></span></div>
-          </article>
-        </div>
-
-        <aside class="card motion-director-panel">
-          <div class="motion-card-head"><div><h3>Motion Director</h3><span class="toggle-desc">Запускается через OpenCode</span></div><span id="motionOpenCodeStatus" class="motion-status-dot">Проверка…</span></div>
-          <details class="motion-advanced-settings"><summary>Настройки графики</summary>
-            <label for="motionModelSelect">Модель OpenCode</label>
-            <select id="motionModelSelect"><option value="">Выберите модель</option></select>
-            <label for="motionStyleSelect">Стиль</label>
-            <select id="motionStyleSelect"><option value="minimal">Minimal</option><option value="financial">Financial</option><option value="tech-ui">Tech UI</option><option value="editorial">Editorial</option><option value="custom">Custom</option></select>
-            <label for="motionIntensitySelect">Интенсивность</label>
-            <select id="motionIntensitySelect"><option value="minimal">Минимальная</option><option value="balanced" selected>Сбалансированная</option><option value="expressive">Выразительная</option></select>
-          </details>
-          <label id="motionIntentLabel" for="motionIntentInput">Запрос для автоматической сборки</label>
-          <textarea id="motionIntentInput" rows="3" maxlength="2000" placeholder="Что важно объяснить? Чего не перекрывать? Какие правила учесть?"></textarea>
-          <div class="motion-director-actions"><button class="btn btn-primary" id="motionDesignButton" type="button" disabled>Создать сцены и финальный ролик</button><button class="btn motion-stop-button" id="motionCancelButton" type="button" hidden>Остановить сборку</button></div>
-          <div class="motion-progress" id="motionProgress" hidden><progress id="motionProgressBar" max="100" value="0"></progress><span id="motionProgressLabel" role="status" aria-live="polite"></span></div>
-          <div class="motion-message-form" id="motionMessageForm"><label for="motionMessageInput">Изменить результат или исключить сцену</label><textarea id="motionMessageInput" rows="3" maxlength="4000" placeholder="Например: упрости сравнение; исключи сцену про подвал. После запроса ролик пересоберётся автоматически."></textarea><button class="btn" id="motionSendMessageButton" type="button" disabled>Изменить и пересобрать</button></div>
-          <div class="motion-history" id="motionHistory" aria-live="polite"></div>
-          <div id="motionError" class="motion-error" role="alert" hidden></div>
-        </aside>
-      </section>
-
-      <section class="card motion-source-selector">
-        <div class="motion-card-head"><div><h3>Выбрать готовый монтаж</h3><span class="toggle-desc">Графика создаётся как производная версия, без повторного монтажа исходника.</span></div></div>
-        <div class="motion-source-select-row"><select id="motionSourceSelect"><option value="">Загрузка готовых монтажей…</option></select><button class="btn btn-primary" id="motionCreateProjectButton" type="button" disabled>Создать Motion-проект</button></div>
-      </section>
-    </div>
-  </div> <!-- /viewMotion -->
 
   <div id="viewAnimations" class="view">
       <div class="card">
@@ -2447,8 +2373,6 @@ function activateMontageJob(jobId) {
 function beginNewMontageInput() {
   montageInputDirty = true;
   clearMontageOutput(true);
-  const motionButton = document.getElementById('launchMotionBtn');
-  if (motionButton) motionButton.disabled = true;
   resetSilenceEditor(true);
   montageUpdateProgress(0, 'idle', 'Настройте новый ролик', false);
 }
@@ -2644,12 +2568,10 @@ function switchView(name, opts) {
   document.querySelectorAll('.view-tab').forEach(b => b.classList.toggle('active', b.dataset.view === name));
   document.getElementById('viewTranscribe').classList.toggle('active', name === 'transcribe');
   document.getElementById('viewMontage').classList.toggle('active', name === 'montage');
-  document.getElementById('viewMotion').classList.toggle('active', name === 'motion');
   document.getElementById('viewAnimations').classList.toggle('active', name === 'animations');
   document.getElementById('viewElementary').classList.toggle('active', name === 'elementary');
   if (name === 'animations') loadAnimationEditList();
   if (name === 'elementary') loadElementaryJob();
-  if (name === 'motion' && window.MotionUI) window.MotionUI.load();
   if (name === 'montage') {
     if (!(opts && opts.skipRefresh)) {
       refreshMontageStatus();
@@ -5769,8 +5691,6 @@ async function refreshMontageResult() {
         montageActive = true;
       }
       document.getElementById('montageResultsCard').classList.add('active');
-      const motionButton = document.getElementById('launchMotionBtn');
-      if (motionButton) motionButton.disabled = !['done', 'completed'].includes(data.status);
       const info = document.getElementById('montageResultInfo');
       const size = Math.round((data.result.video_size || 0) / 1048576);
       info.textContent = `${data.result.job_id} • ${data.result.duration ? Math.round(data.result.duration) + 's' : ''}`;
@@ -7232,8 +7152,6 @@ function changePublicationQueuePage(delta) {
 }
 
 </script>
-<script src="/static/motion/motion-publish-adapter.js" defer></script>
-<script src="/static/motion/motion.js?v=20261031-1" defer></script>
 
 </body>
 </html>
