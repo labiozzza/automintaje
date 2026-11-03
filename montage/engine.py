@@ -1186,6 +1186,7 @@ def render_montage(
     _start("configs", "Генерация конфигов зума и подсветки (BigPickle)...")
     env = dict(os.environ)
     env["USE_BIGPICKLE"] = "1" if use_bigpickle else "0"
+    env["AUTOZOOM_MIN_INTERVAL_SECONDS"] = str(options.get("autozoom_min_interval_seconds", 3.0))
     if ai_model and ai_model != env.get("BIGPICKLE_MODEL"):
         env["BIGPICKLE_MODEL"] = ai_model
     code = run_cmd(

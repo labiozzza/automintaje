@@ -298,6 +298,10 @@ def overlay_exact_text(source: Path, text: str, output: Path, *, variant_index: 
     title_size = (78 if len(title) < 45 else 62) if theme["name"] in {"sunburst", "mono"} else (66 if len(title) < 45 else 56)
     title_font = _font(title_size)
     title_lines = _wrap_lines(title, title_font, draw, inner_width - 40)
+    while len(title_lines) > 2 and title_size > 50:
+        title_size -= 4
+        title_font = _font(title_size)
+        title_lines = _wrap_lines(title, title_font, draw, inner_width - 40)
     title_line_height = title_size + (18 if theme["name"] in {"sunburst", "mono"} else 14)
     body_size = 35 if len(items) <= 3 else 30
     body_line_height = body_size + 13
@@ -309,8 +313,9 @@ def overlay_exact_text(source: Path, text: str, output: Path, *, variant_index: 
     body_top_offset = {"circle": 69, "square": 69, "giant": 102, "symbol": 102, "bar": 62, "none": 62}[theme["badge"]]
     row_widths = [inner_width - (theme["offset"] if index % 2 else 0) for index in range(len(items))]
     # Shrink body type as needed so every original sentence remains on the card.
+    min_body_size = 22
     max_content_bottom = VIDEO_HEIGHT - 330
-    while body_size >= 24:
+    while body_size >= min_body_size:
         body_font = _font(body_size)
         body_line_height = body_size + 13
         card_heights = []
@@ -324,7 +329,7 @@ def overlay_exact_text(source: Path, text: str, output: Path, *, variant_index: 
         if needed <= max_content_bottom:
             break
         body_size -= 2
-    if body_size < 24:
+    if body_size < min_body_size:
         raise ValueError("Текст слишком длинный для одной карточки. Разбейте его на несколько изображений.")
 
     card_bottom = needed + 40

@@ -1075,6 +1075,11 @@ input[type="file"]::file-selector-button:hover { border-color:var(--accent); }
 .publication-queue-header { display:flex; align-items:flex-start; justify-content:space-between; gap:14px; padding:20px 20px 14px; border-bottom:1px solid var(--border); }
 .publication-queue-title { margin:0; font-size:20px; line-height:1.25; }
 .publication-queue-subtitle { margin-top:5px; color:var(--text2); font-size:12px; }
+.publication-queue-countdown { margin:7px 0 0; color:var(--accent2); font-size:13px; font-weight:700; line-height:1.4; }
+.publication-queue-filters { display:flex; flex-wrap:wrap; gap:6px; margin:14px 0 10px; }
+.publication-queue-filter { padding:7px 10px; border:1px solid var(--border); border-radius:999px; background:var(--surface2); color:var(--text2); font:inherit; font-size:11px; cursor:pointer; }
+.publication-queue-filter:hover { border-color:var(--accent); color:var(--text); }
+.publication-queue-filter[aria-pressed="true"] { border-color:var(--accent); background:rgba(108,92,231,.2); color:var(--text); }
 .publication-queue-close { width:36px; height:36px; flex:0 0 36px; padding:0; border:1px solid var(--border); border-radius:9px; background:var(--surface2); color:var(--text); font-size:20px; cursor:pointer; }
 .publication-queue-content { min-height:0; overflow-y:auto; padding:14px 20px 22px; }
 .publication-queue-settings { display:grid; gap:12px; padding:14px; border:1px solid var(--border); border-radius:12px; background:var(--surface2); }
@@ -1584,7 +1589,7 @@ input[type="file"]::file-selector-button:hover { border-color:var(--accent); }
           <div class="toggle-row" style="margin-top:12px">
             <div>
               <div class="toggle-label">Автозум</div>
-              <div class="toggle-desc">Умный зум по смыслу текста, работает и без камеры</div>
+              <div class="toggle-desc">Выбранная модель выбирает моменты и силу зума; локальная эвристика подстрахует, камера не обязательна</div>
             </div>
             <label class="toggle">
               <input type="checkbox" id="montageAutozoom" onchange="updateAutozoomDependencyNote()">
@@ -1655,7 +1660,7 @@ input[type="file"]::file-selector-button:hover { border-color:var(--accent); }
         <div class="toggle-row">
           <div>
             <div class="toggle-label">Умная подсветка (BigPickle)</div>
-            <div class="toggle-desc" id="montageBigpickleDesc">Цвета слов по смыслу, нужен интернет</div>
+            <div class="toggle-desc" id="montageBigpickleDesc">AI-подсветка слов и тайминг/сила автозума; нужен интернет</div>
           </div>
           <label class="toggle">
             <input type="checkbox" id="montageBigpickle" checked>
@@ -1665,7 +1670,7 @@ input[type="file"]::file-selector-button:hover { border-color:var(--accent); }
         <div class="toggle-row">
           <div>
             <div class="toggle-label">Модель ИИ</div>
-            <div class="toggle-desc" id="montageAiModelDesc">Для конфигов монтажа и заголовков обложек (BigPickle)</div>
+            <div class="toggle-desc" id="montageAiModelDesc">Для тайминга/силы автозума, подсветки слов и заголовков обложек</div>
           </div>
           <select id="montageAiModel" style="max-width:230px" onchange="updateAiModelHint()">
             <option value="">BigPickle (по умолчанию)</option>
@@ -1943,7 +1948,8 @@ input[type="file"]::file-selector-button:hover { border-color:var(--accent); }
       <div class="elementary-form">
         <div class="setting-group elementary-wide">
           <label for="elementaryText">Текст на изображении и идея фона</label>
-          <textarea id="elementaryText" maxlength="800" placeholder="Напишите точную фразу и опишите желаемую сцену…"></textarea>
+          <textarea id="elementaryText" maxlength="800" aria-describedby="elementaryTextCounter" oninput="handleElementaryTextInput()" placeholder="Напишите точную фразу и опишите желаемую сцену…"></textarea>
+          <div id="elementaryTextCounter" class="toggle-desc" style="text-align:right;margin-top:4px">0 / 800 символов</div>
         </div>
         <div class="setting-group">
           <label for="elementaryCaption">Подпись Instagram</label>
@@ -2018,6 +2024,7 @@ input[type="file"]::file-selector-button:hover { border-color:var(--accent); }
       <div>
         <h2 class="publication-queue-title" id="publicationQueueTitle">Очередь публикаций</h2>
         <p class="publication-queue-subtitle">Instagram и YouTube · локальное расписание</p>
+        <p class="publication-queue-countdown" id="publicationQueueCountdown" role="timer" aria-live="off">Загружаю расписание…</p>
       </div>
       <button class="publication-queue-close" type="button" aria-label="Закрыть очередь публикаций" onclick="closePublicationQueue()">×</button>
     </header>
@@ -2041,6 +2048,7 @@ input[type="file"]::file-selector-button:hover { border-color:var(--accent); }
         <span id="publicationQueuePauseText"></span>
         <button class="btn btn-primary" id="publicationQueueResumeButton" type="button" onclick="resumePublicationQueue()">Проверить и запустить очередь</button>
       </div>
+      <div class="publication-queue-filters" id="publicationQueueFilters" role="group" aria-label="Фильтр публикаций по статусу"></div>
       <p class="publication-queue-status" id="publicationQueueStatus" role="status" aria-live="polite"></p>
       <div class="publication-queue-list" id="publicationQueueList" aria-live="polite"></div>
       <nav class="publication-queue-pagination" aria-label="Страницы очереди публикаций">
@@ -2445,6 +2453,55 @@ function beginNewMontageInput() {
   montageUpdateProgress(0, 'idle', 'Настройте новый ролик', false);
 }
 
+function elementaryErrorMessage(error, fallback = 'Не удалось выполнить запрос') {
+  let detail = error?.detail ?? error?.message ?? error;
+  if (Array.isArray(detail)) {
+    return detail.map(item => {
+      const location = Array.isArray(item?.loc) ? item.loc.filter(part => !['body', 'query', 'path'].includes(part)) : [];
+      const labels = {
+        exact_text: 'Текст на изображении',
+        caption: 'Подпись Instagram',
+        youtube_title: 'Заголовок YouTube',
+        reference: 'Референс изображения',
+      };
+      const field = labels[location[location.length - 1]] || location.join('.') || 'Поле';
+      if (item?.type === 'string_too_long' && item.ctx?.max_length) {
+        return `${field}: максимум ${item.ctx.max_length} символов.`;
+      }
+      if (item?.type === 'string_too_short') return `${field}: значение слишком короткое.`;
+      return `${field}: ${item?.msg || 'некорректное значение'}`;
+    }).join(' ');
+  }
+  if (detail && typeof detail === 'object') {
+    detail = detail.message || detail.msg || JSON.stringify(detail);
+  }
+  return typeof detail === 'string' && detail.trim() ? detail : fallback;
+}
+
+function updateElementaryTextCounter() {
+  const text = document.getElementById('elementaryText')?.value || '';
+  const count = Array.from(text).length;
+  const counter = document.getElementById('elementaryTextCounter');
+  if (counter) {
+    counter.textContent = `${count} / 800 символов`;
+    counter.style.color = count > 800 ? 'var(--red)' : '';
+  }
+}
+
+function handleElementaryTextInput() {
+  updateElementaryTextCounter();
+  const button = document.getElementById('elementaryGenerateButton');
+  if (button?.disabled) return;
+  const status = document.getElementById('elementaryStatus');
+  const progress = document.getElementById('elementaryProgress');
+  if (status && status.textContent) {
+    status.textContent = '';
+    progress.hidden = true;
+    document.getElementById('elementaryProgressBar').value = 0;
+    document.getElementById('elementaryPercent').textContent = '0%';
+  }
+}
+
 async function loadElementaryJob() {
   try {
     if (!elementaryJobId) {
@@ -2456,7 +2513,7 @@ async function loadElementaryJob() {
     }
     await refreshElementaryJob();
   } catch (error) {
-    document.getElementById('elementaryStatus').textContent = error.message || 'Не удалось загрузить варианты';
+    document.getElementById('elementaryStatus').textContent = elementaryErrorMessage(error, 'Не удалось загрузить варианты');
   }
 }
 
@@ -2464,7 +2521,7 @@ async function refreshElementaryJob() {
   if (!elementaryJobId) return;
   const response = await fetch(`/api/elementary/${encodeURIComponent(elementaryJobId)}`);
   const state = await response.json();
-  if (!response.ok) throw new Error(state.detail || `HTTP ${response.status}`);
+  if (!response.ok) throw new Error(elementaryErrorMessage(state.detail, `HTTP ${response.status}`));
   renderElementaryJob(state);
   if (['queued', 'generating', 'cancelling'].includes(state.status)) {
     if (!elementaryPollTimer) elementaryPollTimer = setInterval(() => refreshElementaryJob().catch(() => {}), 1800);
@@ -2479,7 +2536,7 @@ function renderElementaryJob(state) {
   progress.hidden = false;
   document.getElementById('elementaryProgressBar').value = state.progress || 0;
   document.getElementById('elementaryPercent').textContent = `${state.progress || 0}%`;
-  document.getElementById('elementaryStatus').textContent = state.error || state.detail || state.status;
+  document.getElementById('elementaryStatus').textContent = elementaryErrorMessage(state.error || state.detail || state.status, state.status || '');
   const isGenerating = ['queued', 'generating', 'cancelling'].includes(state.status);
   document.getElementById('elementaryGenerateButton').disabled = isGenerating;
   const cancelButton = document.getElementById('elementaryCancelButton');
@@ -2488,6 +2545,7 @@ function renderElementaryJob(state) {
   cancelButton.textContent = state.status === 'cancelling' ? 'Останавливаем…' : 'Остановить';
   document.querySelectorAll('.elementary-form input, .elementary-form textarea').forEach(input => { input.disabled = isGenerating; });
   if (state.exact_text) document.getElementById('elementaryText').value = state.exact_text;
+  updateElementaryTextCounter();
   if (state.caption !== undefined) document.getElementById('elementaryCaption').value = state.caption;
   if (state.youtube_title !== undefined) document.getElementById('elementaryYoutubeTitle').value = state.youtube_title;
   const gallery = document.getElementById('elementaryGallery');
@@ -2508,9 +2566,11 @@ function toggleElementarySelection(input) {
 async function startElementaryGeneration() {
   const button = document.getElementById('elementaryGenerateButton');
   const exactText = document.getElementById('elementaryText').value;
+  document.getElementById('elementaryProgress').hidden = false;
+  document.getElementById('elementaryProgressBar').value = 0;
+  document.getElementById('elementaryPercent').textContent = '0%';
   if (!exactText.trim()) {
     document.getElementById('elementaryStatus').textContent = 'Введите текст и идею фона';
-    document.getElementById('elementaryProgress').hidden = false;
     return;
   }
   const form = new FormData();
@@ -2529,13 +2589,13 @@ async function startElementaryGeneration() {
   try {
     const response = await fetch('/api/elementary/generate', {method:'POST', body:form});
     const state = await response.json();
-    if (!response.ok) throw new Error(state.detail || `HTTP ${response.status}`);
+    if (!response.ok) throw new Error(elementaryErrorMessage(state.detail, `HTTP ${response.status}`));
     elementaryJobId = state.id;
     localStorage.setItem('elementaryJobId', elementaryJobId);
     await refreshElementaryJob();
   } catch (error) {
     button.disabled = false;
-    document.getElementById('elementaryStatus').textContent = error.message || 'Не удалось начать генерацию';
+    document.getElementById('elementaryStatus').textContent = elementaryErrorMessage(error, 'Не удалось начать генерацию');
   }
 }
 
@@ -2552,7 +2612,7 @@ async function cancelElementaryGeneration() {
   } catch (error) {
     button.disabled = false;
     button.textContent = 'Остановить';
-    document.getElementById('elementaryStatus').textContent = error.message || 'Не удалось остановить генерацию';
+    document.getElementById('elementaryStatus').textContent = elementaryErrorMessage(error, 'Не удалось остановить генерацию');
   }
 }
 
@@ -2574,7 +2634,7 @@ async function createElementaryVideos() {
     const count = payload.items?.length || 0;
     status.textContent = `Готово: ${payload.videos?.length || 0} видео, ${count} публикаций в очереди.`;
   } catch (error) {
-    status.textContent = error.message || 'Не удалось создать видео или обновить очередь';
+    status.textContent = elementaryErrorMessage(error, 'Не удалось создать видео или обновить очередь');
   } finally {
     button.disabled = false;
   }
@@ -4610,12 +4670,18 @@ function updateAutozoomDependencyNote() {
   const zoom = document.getElementById('montageAutozoom');
   const mode = selectedCameraMode();
   const zoomOn = !!(zoom && zoom.checked);
+  const bigpickle = document.getElementById('montageBigpickle');
+  const aiZoom = !!(bigpickle && bigpickle.checked);
   const modeLabel = mode === 'hold' ? 'Удержание глаз' : mode === 'live' ? 'Живая камера' : 'Камера выключена';
   let text;
-  if (zoomOn && mode !== 'off') {
-    text = modeLabel + ' + автозум: камера следит за глазами, масштаб идёт по смыслу текста.';
+  if (zoomOn && mode !== 'off' && aiZoom) {
+    text = modeLabel + ' + автозум: модель выбирает моменты и силу, камера отдельно следит за глазами; при сбое — локальная эвристика.';
+  } else if (zoomOn && mode !== 'off') {
+    text = modeLabel + ' + автозум: локальная эвристика выбирает смысловые моменты; камера отдельно следит за глазами.';
   } else if (zoomOn && mode === 'off') {
-    text = 'Автозум включён без камеры — зум идёт относительно неподвижного центра кадра.';
+    text = aiZoom
+      ? 'Автозум без камеры: выбранная модель выбирает моменты и силу по речи; при сбое сработает локальная эвристика.'
+      : 'Автозум без BigPickle: локальная эвристика выбирает моменты от неподвижного центра кадра.';
   } else if (!zoomOn && mode !== 'off') {
     text = modeLabel + ' работает с постоянным масштабом (запас кадра для движения).';
   } else {
@@ -6630,13 +6696,29 @@ const publicationQueueOpenButton = document.getElementById('publicationQueueOpen
 const publicationQueueList = document.getElementById('publicationQueueList');
 const publicationQueueStatus = document.getElementById('publicationQueueStatus');
 const PUBLICATION_QUEUE_PAGE_SIZE = 10;
+const PUBLICATION_QUEUE_FETCH_PAGE_SIZE = 50;
+const PUBLICATION_QUEUE_FILTERS = [
+  {id: 'all', label: 'Все'},
+  {id: 'queued', label: 'В очереди'},
+  {id: 'preparing', label: 'Подготовка'},
+  {id: 'publishing', label: 'Публикуется'},
+  {id: 'published', label: 'Опубликовано'},
+  {id: 'failed', label: 'Ошибка'},
+  {id: 'unknown', label: 'Проверить'},
+  {id: 'cancelled', label: 'Отменено'},
+];
 let publicationQueuePage = 1;
 let publicationQueuePages = 1;
 let publicationQueueTotal = 0;
 let publicationQueueItems = [];
+let publicationQueueAllItems = [];
 let publicationQueueExpanded = new Set();
+let publicationQueueFilter = 'all';
 let publicationQueuePollingTimer = null;
 let publicationQueuePollingMode = null;
+let publicationQueueCountdownTimer = null;
+let publicationQueueNextPublication = null;
+let publicationQueueHasActivePublication = false;
 let publicationQueueSettingsDirty = false;
 let publicationQueueSaving = false;
 let publicationQueuePaused = false;
@@ -6654,10 +6736,72 @@ function publicationQueueStatusLabel(status) {
   })[status] || status || 'В очереди';
 }
 
+function publicationQueueMatchesFilter(item, filter = publicationQueueFilter) {
+  if (filter === 'all') return true;
+  if (filter === 'published') return ['published', 'done'].includes(item.status);
+  if (filter === 'failed') return ['failed', 'error'].includes(item.status);
+  return item.status === filter;
+}
+
+function renderPublicationQueueFilters() {
+  const container = document.getElementById('publicationQueueFilters');
+  if (!container) return;
+  const counts = Object.fromEntries(PUBLICATION_QUEUE_FILTERS.map(filter => [
+    filter.id,
+    filter.id === 'all'
+      ? publicationQueueAllItems.length
+      : publicationQueueAllItems.filter(item => publicationQueueMatchesFilter(item, filter.id)).length,
+  ]));
+  container.replaceChildren();
+  PUBLICATION_QUEUE_FILTERS.forEach(filter => {
+    const button = document.createElement('button');
+    button.type = 'button';
+    button.className = 'publication-queue-filter';
+    button.setAttribute('aria-pressed', String(publicationQueueFilter === filter.id));
+    button.textContent = `${filter.label} · ${counts[filter.id]}`;
+    button.addEventListener('click', () => {
+      publicationQueueFilter = filter.id;
+      publicationQueuePage = 1;
+      renderPublicationQueue();
+      updatePublicationQueuePagination();
+    });
+    container.appendChild(button);
+  });
+}
+
 function publicationQueueDate(value) {
   if (!value) return 'Не назначено';
   const date = new Date(value);
   return Number.isNaN(date.getTime()) ? 'Не назначено' : date.toLocaleString('ru-RU');
+}
+
+function renderPublicationQueueCountdown() {
+  const countdown = document.getElementById('publicationQueueCountdown');
+  if (!countdown) return;
+  const next = publicationQueueNextPublication;
+  if (!next) {
+    countdown.textContent = publicationQueueHasActivePublication
+      ? 'Публикация выполняется; ожидающих записей пока нет.'
+      : 'Нет ожидающих публикаций.';
+    return;
+  }
+  const scheduledTime = Date.parse(next.scheduled_at);
+  if (!Number.isFinite(scheduledTime)) {
+    countdown.textContent = 'Время следующей публикации не определено.';
+    return;
+  }
+  const totalSeconds = Math.max(0, Math.ceil((scheduledTime - Date.now()) / 1000));
+  const days = Math.floor(totalSeconds / 86400);
+  const hours = Math.floor((totalSeconds % 86400) / 3600);
+  const minutes = Math.floor((totalSeconds % 3600) / 60);
+  const seconds = totalSeconds % 60;
+  const clock = `${String(hours).padStart(2, '0')}:${String(minutes).padStart(2, '0')}:${String(seconds).padStart(2, '0')}`;
+  const remaining = days ? `${days} д ${clock}` : clock;
+  const pausePrefix = publicationQueuePaused ? 'Очередь на паузе · ' : '';
+  const title = next.display_title ? ` · ${next.display_title}` : '';
+  countdown.textContent = totalSeconds === 0
+    ? `${pausePrefix}Время следующей публикации наступило${title}`
+    : `${pausePrefix}До следующей публикации: ${remaining}${title}`;
 }
 
 function renderPublicationQueueProgress(item, details) {
@@ -6739,12 +6883,19 @@ function renderPublicationQueueProgress(item, details) {
 }
 
 function renderPublicationQueue() {
+  renderPublicationQueueFilters();
+  const filteredItems = publicationQueueAllItems.filter(item => publicationQueueMatchesFilter(item));
+  publicationQueueTotal = filteredItems.length;
+  publicationQueuePages = Math.max(1, Math.ceil(publicationQueueTotal / PUBLICATION_QUEUE_PAGE_SIZE));
+  publicationQueuePage = Math.min(publicationQueuePage, publicationQueuePages);
+  const start = (publicationQueuePage - 1) * PUBLICATION_QUEUE_PAGE_SIZE;
+  publicationQueueItems = filteredItems.slice(start, start + PUBLICATION_QUEUE_PAGE_SIZE);
   publicationQueueList.replaceChildren();
   if (!publicationQueueItems.length) {
     const empty = document.createElement('div');
     empty.className = 'publication-queue-empty';
-    empty.textContent = publicationQueueTotal
-      ? 'На этой странице записей нет.'
+    empty.textContent = publicationQueueFilter !== 'all'
+      ? 'Нет публикаций с выбранным статусом.'
       : 'Очередь пока пуста. Добавьте публикацию из окна публикации монтажа.';
     publicationQueueList.appendChild(empty);
     return;
@@ -6871,8 +7022,10 @@ function updatePublicationQueuePagination() {
 }
 
 function updatePublicationQueuePolling() {
-  const active = publicationQueueItems.some(item => ['preparing', 'publishing'].includes(item.status));
-  const queued = publicationQueueItems.filter(item => item.status === 'queued');
+  const active = publicationQueueHasActivePublication
+    || publicationQueueAllItems.some(item => ['preparing', 'publishing'].includes(item.status));
+  const queued = publicationQueueNextPublication ? [publicationQueueNextPublication]
+    : publicationQueueAllItems.filter(item => item.status === 'queued');
   const nextMode = !publicationQueueDialog.open ? null : active ? 'active' : queued.length ? 'waiting' : null;
   if (nextMode === publicationQueuePollingMode) return;
   if (publicationQueuePollingTimer) {
@@ -6907,13 +7060,24 @@ function applyPublicationQueueSettings(settings) {
 async function loadPublicationQueue(silent = false) {
   if (!silent) setPublicationQueueStatus('Загружаю очередь публикаций…');
   try {
-    const response = await fetch(`/api/publication-queue?page=${publicationQueuePage}&page_size=${PUBLICATION_QUEUE_PAGE_SIZE}`);
+    const response = await fetch(`/api/publication-queue?page=1&page_size=${PUBLICATION_QUEUE_FETCH_PAGE_SIZE}`);
     const data = await response.json();
     if (!response.ok) throw new Error(data.detail || `HTTP ${response.status}`);
-    publicationQueueItems = data.items || [];
-    publicationQueuePages = data.pages || 1;
-    publicationQueueTotal = data.total || 0;
+    const allItems = [...(data.items || [])];
+    const totalPages = data.pages || 1;
+    for (let page = 2; page <= totalPages; page++) {
+      const pageResponse = await fetch(`/api/publication-queue?page=${page}&page_size=${PUBLICATION_QUEUE_FETCH_PAGE_SIZE}`);
+      const pageData = await pageResponse.json();
+      if (!pageResponse.ok) throw new Error(pageData.detail || `HTTP ${pageResponse.status}`);
+      allItems.push(...(pageData.items || []));
+    }
+    publicationQueueAllItems = allItems;
     publicationQueuePaused = !!(data.control && data.control.paused);
+    const queuedForCountdown = allItems.filter(item => item.status === 'queued');
+    queuedForCountdown.sort((a, b) => Date.parse(a.scheduled_at) - Date.parse(b.scheduled_at));
+    publicationQueueNextPublication = data.next_publication || queuedForCountdown[0] || null;
+    publicationQueueHasActivePublication = data.has_active_publication ?? allItems
+      .some(item => ['preparing', 'publishing'].includes(item.status));
     const pauseNotice = document.getElementById('publicationQueuePauseNotice');
     pauseNotice.hidden = !publicationQueuePaused;
     document.getElementById('publicationQueuePauseText').textContent = publicationQueuePaused
@@ -6921,6 +7085,7 @@ async function loadPublicationQueue(silent = false) {
       : '';
     if (!publicationQueueSettingsDirty) applyPublicationQueueSettings(data.settings || []);
     renderPublicationQueue();
+    renderPublicationQueueCountdown();
     updatePublicationQueuePagination();
     if (!silent) setPublicationQueueStatus('Расписание сохраняется на этом компьютере.');
     updatePublicationQueuePolling();
@@ -6935,6 +7100,10 @@ function openPublicationQueue() {
   publicationQueueOpenButton.setAttribute('aria-expanded', 'true');
   publicationQueuePage = 1;
   loadPublicationQueue();
+  renderPublicationQueueCountdown();
+  if (!publicationQueueCountdownTimer) {
+    publicationQueueCountdownTimer = setInterval(renderPublicationQueueCountdown, 1000);
+  }
   requestAnimationFrame(() => document.getElementById('publicationInstagramInterval').focus());
 }
 
@@ -6950,6 +7119,8 @@ publicationQueueDialog.addEventListener('close', () => {
   }
   publicationQueuePollingTimer = null;
   publicationQueuePollingMode = null;
+  if (publicationQueueCountdownTimer) clearInterval(publicationQueueCountdownTimer);
+  publicationQueueCountdownTimer = null;
 });
 publicationQueueDialog.addEventListener('click', event => {
   if (event.target === publicationQueueDialog) closePublicationQueue();
@@ -7056,7 +7227,8 @@ function changePublicationQueuePage(delta) {
   const next = publicationQueuePage + delta;
   if (next < 1 || next > publicationQueuePages) return;
   publicationQueuePage = next;
-  loadPublicationQueue();
+  renderPublicationQueue();
+  updatePublicationQueuePagination();
 }
 
 </script>

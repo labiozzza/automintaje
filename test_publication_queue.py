@@ -60,6 +60,22 @@ class PublicationQueueStoreTests(unittest.TestCase):
             first_yt["scheduled_at"], publication_queue.iso_utc(now + timedelta(minutes=1))
         )
 
+    def test_list_page_exposes_next_publication_even_when_it_is_on_another_page(self):
+        now = fixed_time()
+        first = self.enqueue("next-ig", "instagram", now)
+        self.enqueue("next-yt", "youtube", now + timedelta(minutes=1))
+
+        page = publication_queue.list_page(page=2, page_size=1)
+
+        self.assertEqual(page["next_publication"]["id"], first["id"])
+        self.assertEqual(page["next_publication"]["scheduled_at"], first["scheduled_at"])
+        self.assertFalse(page["has_active_publication"])
+
+        publication_queue.claim_next_due(now=now)
+        page_after_claim = publication_queue.list_page(page=1, page_size=1)
+        self.assertNotEqual(page_after_claim["next_publication"]["id"], first["id"])
+        self.assertTrue(page_after_claim["has_active_publication"])
+
     def test_settings_change_reschedules_waiting_items(self):
         now = fixed_time()
         first = self.enqueue("ig-1", "instagram", now)

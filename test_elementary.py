@@ -196,6 +196,60 @@ class ElementaryToolsTests(unittest.TestCase):
         ]
         self.assertGreater(min(pairwise_means), 12.0)
 
+    def test_long_exact_copy_fits_all_ten_layouts(self):
+        source = self.root / "background.png"
+        Image.new("RGB", (300, 400), (35, 60, 90)).save(source)
+        text = (
+            "КАК ЧИТАТЬ ЛЮДЕЙ: \r\n"
+            "1. Статус – по обуви.\r\n"
+            "2. Дисциплина – по состоянию ногтей\r\n"
+            "3. Воспитание и среда – по тому, как человек сидит\r\n"
+            "4. Намерения – по взгляду\r\n"
+            "5. Характер – потому как человек смеётся\r\n"
+            "6. Уверенность – по походке\r\n"
+            "7. Верность – по тому, куда направлен взгляд\r\n"
+            "8. Интеллект – по тому, как человек слушает\r\n"
+            "9. Зрелость – по тому, как он спорит\r\n"
+            "10. Уважение – по отношению к тем, кто ничем не может ему помочь\r\n"
+            "\r\nПодробности в описании. Подписывайся."
+        )
+        for index in range(elementary.VARIANT_COUNT):
+            with self.subTest(variant=index + 1):
+                output = self.root / f"long_variant_{index + 1:02d}.jpg"
+                elementary.overlay_exact_text(
+                    source, text, output, variant_index=index,
+                    style_seed="c04699e8109b4cff9cdf7254d5fbaad0",
+                )
+                self.assertTrue(output.is_file())
+
+    def test_short_ten_point_list_fits_all_ten_layouts(self):
+        source = self.root / "background.png"
+        Image.new("RGB", (300, 400), (35, 60, 90)).save(source)
+        text = (
+            "10 ПРИЗНАКОВ, ЧТО ТЫ БЕДНЕЕ, ЧЕМ КАЖЕШЬСЯ\n\n"
+            "1. Доход растёт, денег нет.\n"
+            "2. Покупаешь ради статуса.\n"
+            "3. Не считаешь расходы.\n"
+            "4. Живёшь на кредитку.\n"
+            "5. Больше доход — больше траты.\n"
+            "6. Нет финансовой подушки.\n"
+            "7. Путаешь «хочу» и «могу».\n"
+            "8. Копишь по остаточному принципу.\n"
+            "9. Боишься потерять работу.\n"
+            "10. Ждёшь спасения от новой зарплаты.\n\n"
+            "БОЛЬШОЙ ДОХОД ≠ БОГАТСТВО\n\n"
+            "Подпишись, если хочешь научиться управлять деньгами."
+        )
+        self.assertLessEqual(len(text), 800)
+        for index in range(elementary.VARIANT_COUNT):
+            with self.subTest(variant=index + 1):
+                output = self.root / f"financial_list_{index + 1:02d}.jpg"
+                elementary.overlay_exact_text(
+                    source, text, output, variant_index=index,
+                    style_seed="candidate",
+                )
+                self.assertTrue(output.is_file())
+
     def test_render_video_clamps_duration_and_creates_output(self):
         source = self.root / "source.jpg"
         output = self.root / "video.mp4"
@@ -256,6 +310,25 @@ class ElementaryApiTests(unittest.TestCase):
             "scheme": "http", "query_string": b"", "http_version": "1.1",
         })
 
+    def test_multiline_form_text_is_counted_after_newline_normalization(self):
+        logical_text = "а" * 773 + "\n" * 20
+        submitted_text = logical_text.replace("\n", "\r\n")
+
+        self.assertEqual(len(logical_text), 793)
+        self.assertGreater(len(submitted_text), 800)
+        self.assertEqual(
+            app_module._normalize_elementary_form_text(
+                submitted_text, field_label="Текст на изображении", max_length=800,
+            ),
+            logical_text,
+        )
+        with self.assertRaises(app_module.HTTPException) as raised:
+            app_module._normalize_elementary_form_text(
+                "а" * 801, field_label="Текст на изображении", max_length=800,
+            )
+        self.assertEqual(raised.exception.status_code, 422)
+        self.assertIn("максимум 800 символов", raised.exception.detail)
+
     def test_generation_api_runs_mocked_agent_and_persists_exact_copy(self):
         generated_briefs = []
         with (
@@ -300,6 +373,87 @@ class ElementaryApiTests(unittest.TestCase):
                 ))
         self.assertEqual(raised.exception.status_code, 403)
         self.assertEqual(list(self.elementary_root.iterdir()), [])
+
+    def test_job_and_image_endpoints_read_latest_state_from_disk(self):
+        job_id = "c" * 32
+        job_dir = self.elementary_root / job_id
+        job_dir.mkdir()
+        persisted_images = []
+        for index in range(9):
+            filename = f"image_{index + 1:02d}.jpg"
+            (job_dir / filename).write_bytes(b"image")
+            persisted_images.append({"index": index, "filename": filename})
+        disk_state = {
+            "id": job_id, "status": "partial", "progress": 90,
+            "current_index": 10, "detail": "Генерация остановилась; готовые варианты сохранены",
+            "error": "Текст слишком длинный для одной карточки.",
+            "images": persisted_images, "exact_text": "Точный текст", "created_at": "2026-11-02T14:09:26",
+        }
+        (job_dir / "state.json").write_text(json.dumps(disk_state), encoding="utf-8")
+        stale_state = {
+            **disk_state, "status": "partial", "progress": 60, "current_index": 7,
+            "detail": "Генерация прервана перезапуском сервера", "error": "",
+            "images": persisted_images[:6],
+        }
+        with (
+            mock.patch.object(app_module, "ELEMENTARY_ROOT", self.elementary_root),
+            mock.patch.object(app_module, "ELEMENTARY_JOBS", {job_id: stale_state}),
+            mock.patch.object(app_module, "ELEMENTARY_TASKS", {}),
+        ):
+            listed = asyncio.run(app_module.list_elementary_jobs(self.request()))
+            self.assertEqual((listed["jobs"][0]["progress"], len(listed["jobs"][0]["images"])), (90, 9))
+            response = asyncio.run(app_module.get_elementary_job(job_id, self.request()))
+            self.assertEqual((response["progress"], len(response["images"])), (90, 9))
+            self.assertEqual(response["error"], disk_state["error"])
+            image_response = asyncio.run(app_module.get_elementary_image(job_id, 8, self.request()))
+            self.assertEqual(Path(image_response.path), job_dir / "image_09.jpg")
+
+    def test_recovery_preserves_job_while_another_process_holds_generation_lock(self):
+        job_id = "d" * 32
+        job_dir = self.elementary_root / job_id
+        job_dir.mkdir()
+        image_path = job_dir / "image_01.jpg"
+        image_path.write_bytes(b"image")
+        state = {
+            "id": job_id, "status": "generating", "progress": 10,
+            "current_index": 2, "detail": "Генерируем вариант 2 из 10",
+            "error": "", "images": [{"index": 0, "filename": image_path.name}],
+        }
+        (job_dir / "state.json").write_text(json.dumps(state), encoding="utf-8")
+        with (
+            mock.patch.object(app_module, "ELEMENTARY_ROOT", self.elementary_root),
+            mock.patch.object(app_module, "ELEMENTARY_JOBS", {}),
+        ):
+            lock_fd = app_module._acquire_elementary_generation_lock()
+            try:
+                self.assertIsNotNone(lock_fd)
+                self.assertIsNone(app_module._acquire_elementary_generation_lock())
+                app_module._recover_elementary_jobs()
+                self.assertEqual(app_module.ELEMENTARY_JOBS[job_id]["status"], "generating")
+            finally:
+                if lock_fd is not None:
+                    app_module._release_elementary_generation_lock(lock_fd)
+
+    def test_generation_rejects_when_another_process_holds_generation_lock(self):
+        with (
+            mock.patch.object(app_module, "ELEMENTARY_ROOT", self.elementary_root),
+            mock.patch.object(app_module, "ELEMENTARY_JOBS", {}),
+            mock.patch.object(app_module, "ELEMENTARY_TASKS", {}),
+            mock.patch.object(app_module, "ELEMENTARY_CANCEL_EVENTS", {}),
+            mock.patch.object(app_module, "ELEMENTARY_GENERATION_LOCK_FDS", {}),
+        ):
+            lock_fd = app_module._acquire_elementary_generation_lock()
+            try:
+                with self.assertRaises(app_module.HTTPException) as raised:
+                    asyncio.run(app_module.start_elementary_generation(
+                        self.request(), exact_text="Текст", caption="",
+                        youtube_title="", reference=None,
+                    ))
+            finally:
+                if lock_fd is not None:
+                    app_module._release_elementary_generation_lock(lock_fd)
+        self.assertEqual(raised.exception.status_code, 409)
+        self.assertFalse(any(path.is_dir() for path in self.elementary_root.iterdir()))
 
     def test_cancel_endpoint_signals_running_generator(self):
         job_id = "b" * 32

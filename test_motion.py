@@ -4,6 +4,7 @@ import json
 import os
 import stat
 import tempfile
+import threading
 import unittest
 from pathlib import Path
 from unittest import mock
@@ -615,6 +616,98 @@ class MotionServiceTests(unittest.TestCase):
         self.assertEqual(mirrored["signature"], "signature-v1")
         self.assertTrue(Path(mirrored["path"]).is_file())
         self.assertEqual(Path(mirrored["path"]).read_bytes(), b"mirrored motion")
+
+
+class MotionGenerativeEventLoopTests(unittest.IsolatedAsyncioTestCase):
+    def setUp(self):
+        self.temp = tempfile.TemporaryDirectory()
+        self.root = Path(self.temp.name)
+
+    def tearDown(self):
+        self.temp.cleanup()
+
+    async def _assert_blocking_stage_yields(self, stage):
+        from motion.generative import phase1
+
+        started = threading.Event()
+        finished = threading.Event()
+        release = threading.Event()
+        observed_during_stage = []
+
+        def blocking_operation(*_args, **_kwargs):
+            started.set()
+            release.wait(timeout=1)
+            finished.set()
+            return {"qa": {"status": "pass"}}
+
+        class FakeEngineer:
+            async def generate(self, *_args, **_kwargs):
+                if stage == "runner_build":
+                    raise RuntimeError("stop after runner build")
+                return {"source_sha256": "sha256:test"}
+
+        class FakeSemanticDirector:
+            async def review(self, *_args, **_kwargs):
+                return {"decision": "approve"}
+
+        class FakeVisualQA:
+            async def review(self, *_args, **_kwargs):
+                return {"status": "pass"}
+
+        workspace = mock.Mock(root=self.root, qa_dir=self.root / "qa")
+        workspace.qa_dir.mkdir()
+        if stage == "render":
+            (workspace.root / "scene-manifest.json").write_text("{}", encoding="utf-8")
+
+        sandbox = mock.Mock()
+        sandbox.capabilities.return_value = {"available": stage == "render"}
+        sandbox.build_image.side_effect = blocking_operation
+        renderer = mock.Mock()
+        renderer.render.side_effect = blocking_operation
+
+        async def observe_stage():
+            while not started.is_set():
+                await asyncio.sleep(0)
+            observed_during_stage.append(not finished.is_set())
+            release.set()
+
+        async def generate():
+            return await phase1.generate_reviewable_scene(
+                self.root, self.root, "motion_" + ("a" * 32), "scene-01", 1,
+                "test-model",
+                {
+                    "selected_skills": [],
+                    "visual_concept": {},
+                    "source": {"width": 720, "height": 1280, "fps_num": 30, "fps_den": 1},
+                    "start_ms": 0, "end_ms": 1000, "mode": "overlay",
+                },
+                self.root / "source.mp4", [], progress_cb=lambda *_args: None,
+            )
+
+        with mock.patch.object(phase1.SceneWorkspace, "create", return_value=workspace), \
+             mock.patch.object(phase1, "DockerSceneSandbox", return_value=sandbox), \
+             mock.patch.object(phase1, "MotionEngineer", return_value=FakeEngineer()), \
+             mock.patch.object(phase1, "GeneratedSceneRenderer", return_value=renderer), \
+             mock.patch.object(phase1, "SemanticDirectorQA", return_value=FakeSemanticDirector()), \
+             mock.patch.object(phase1, "MotionVisualQA", return_value=FakeVisualQA()), \
+             mock.patch("motion.scene_graph_v2.VisualConcept") as visual_concept:
+            visual_concept.model_validate.return_value = object()
+            observer = asyncio.create_task(observe_stage())
+            generation = asyncio.create_task(generate())
+            if stage == "runner_build":
+                with self.assertRaisesRegex(RuntimeError, "stop after runner build"):
+                    await generation
+            else:
+                await generation
+            await observer
+
+        self.assertEqual(observed_during_stage, [True])
+
+    async def test_runner_image_build_does_not_block_server_event_loop(self):
+        await self._assert_blocking_stage_yields("runner_build")
+
+    async def test_scene_render_does_not_block_server_event_loop(self):
+        await self._assert_blocking_stage_yields("render")
 
 
 if __name__ == "__main__":

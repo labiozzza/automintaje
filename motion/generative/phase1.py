@@ -32,10 +32,10 @@ async def generate_reviewable_scene(project_root: Path, work_root: Path,
         root, work, project_id, scene_id, scene_revision, brief, selected_skills, reference_frames,
     )
     sandbox = DockerSceneSandbox(root)
-    if not sandbox.capabilities().get("available"):
+    if not (await asyncio.to_thread(sandbox.capabilities)).get("available"):
         if progress_cb:
             progress_cb("runner_build", 3, "Сборка закреплённого sandbox runner по Remotion lockfile")
-        sandbox.build_image()
+        await asyncio.to_thread(sandbox.build_image)
     engineer = MotionEngineer(root, workspace.root / ".opencode-state")
     renderer = GeneratedSceneRenderer(root, sandbox)
     semantic_director = SemanticDirectorQA()
@@ -95,7 +95,8 @@ async def generate_reviewable_scene(project_root: Path, work_root: Path,
         )
         if progress_cb:
             progress_cb("scene_build", 35, "TypeScript build и isolated Remotion render")
-        render = renderer.render(
+        render = await asyncio.to_thread(
+            renderer.render,
             workspace, Path(str(source_video)),
             int(brief["start_ms"]), int(brief["end_ms"]),
             int(source_meta["width"]), int(source_meta["height"]),

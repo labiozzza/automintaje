@@ -1,4 +1,5 @@
 import os, json, uuid, asyncio, subprocess, time, re, tempfile, hashlib, urllib.request, importlib, threading, gc, math, io, sys, secrets, sqlite3, ipaddress
+import fcntl
 import copy
 import shutil
 import traceback
@@ -1078,6 +1079,7 @@ ELEMENTARY_ROOT.mkdir(exist_ok=True)
 ELEMENTARY_JOBS: dict[str, dict] = {}
 ELEMENTARY_TASKS: dict[str, asyncio.Task] = {}
 ELEMENTARY_CANCEL_EVENTS: dict[str, threading.Event] = {}
+ELEMENTARY_GENERATION_LOCK_FDS: dict[str, int] = {}
 ELEMENTARY_JOB_LOCK = asyncio.Lock()
 
 from montage.secrets_env import load_secrets_env
@@ -2600,7 +2602,7 @@ def _resolve_motion_source(source_job_id: str, source_kind: str) -> dict:
     job = jobs.get(str(source_job_id))
     if not isinstance(job, dict) or job.get("kind") != "montage":
         raise MotionError("Исходный монтаж не найден", 404)
-    if job.get("status") != "done" or not isinstance(job.get("result"), dict):
+    if job.get("status") not in {"done", "completed"} or not isinstance(job.get("result"), dict):
         raise MotionError("Motion доступен только после завершения автомонтажа", 409)
     result = job["result"]
     master = _master_video_path(job)
@@ -3599,26 +3601,105 @@ def _save_elementary_job(job_id: str) -> None:
     os.replace(temporary, directory / "state.json")
 
 
+def _acquire_elementary_generation_lock() -> Optional[int]:
+    ELEMENTARY_ROOT.mkdir(parents=True, exist_ok=True)
+    lock_path = ELEMENTARY_ROOT / ".generation.lock"
+    fd = os.open(lock_path, os.O_CREAT | os.O_RDWR, 0o600)
+    try:
+        fcntl.flock(fd, fcntl.LOCK_EX | fcntl.LOCK_NB)
+    except BlockingIOError:
+        os.close(fd)
+        return None
+    return fd
+
+
+def _release_elementary_generation_lock(fd: int) -> None:
+    try:
+        fcntl.flock(fd, fcntl.LOCK_UN)
+    finally:
+        os.close(fd)
+
+
+def _elementary_generation_lock_is_held() -> bool:
+    fd = _acquire_elementary_generation_lock()
+    if fd is None:
+        return True
+    _release_elementary_generation_lock(fd)
+    return False
+
+
+def _read_elementary_job_state(job_id: str) -> Optional[dict]:
+    try:
+        directory = _elementary_job_dir(job_id)
+        state_path = directory / "state.json"
+        if state_path.is_symlink() or not state_path.is_file():
+            return None
+        state = json.loads(state_path.read_text(encoding="utf-8"))
+        if not isinstance(state, dict) or state.get("id") != job_id:
+            return None
+        images = []
+        for item in state.get("images") or []:
+            if not isinstance(item, dict):
+                continue
+            filename = Path(str(item.get("filename") or "")).name
+            image_path = directory / filename
+            if filename and image_path.is_file() and not image_path.is_symlink():
+                try:
+                    image_index = int(item.get("index", len(images)))
+                except (ValueError, TypeError):
+                    continue
+                images.append({"index": image_index, "filename": filename})
+        state["images"] = images
+        return state
+    except (OSError, ValueError, TypeError, json.JSONDecodeError):
+        return None
+
+
+def _current_elementary_job(job_id: str) -> Optional[dict]:
+    task = ELEMENTARY_TASKS.get(job_id)
+    if task is not None and not task.done():
+        return ELEMENTARY_JOBS.get(job_id)
+    state = _read_elementary_job_state(job_id)
+    if state is not None:
+        ELEMENTARY_JOBS[job_id] = state
+        return state
+    return ELEMENTARY_JOBS.get(job_id)
+
+
+def _all_elementary_jobs() -> list[dict]:
+    job_ids = set(ELEMENTARY_JOBS)
+    try:
+        job_ids.update(path.parent.name for path in ELEMENTARY_ROOT.glob("*/state.json"))
+    except OSError:
+        pass
+    states = []
+    for job_id in job_ids:
+        state = _current_elementary_job(job_id)
+        if state is not None:
+            states.append(state)
+    return states
+
+
+def _has_active_elementary_job() -> bool:
+    return any(
+        item.get("status") in {"queued", "generating", "cancelling"}
+        for item in _all_elementary_jobs()
+    )
+
+
 def _recover_elementary_jobs() -> None:
+    generation_active_elsewhere = _elementary_generation_lock_is_held()
     for state_path in ELEMENTARY_ROOT.glob("*/state.json"):
         job_id = state_path.parent.name
         try:
             directory = _elementary_job_dir(job_id)
-            state = json.loads(state_path.read_text(encoding="utf-8"))
-            if not isinstance(state, dict) or state.get("id") != job_id:
+            state = _read_elementary_job_state(job_id)
+            if state is None:
                 continue
-            images = []
-            for item in state.get("images") or []:
-                if not isinstance(item, dict):
-                    continue
-                filename = Path(str(item.get("filename") or "")).name
-                image_path = directory / filename
-                if filename and image_path.is_file() and not image_path.is_symlink():
-                    images.append({"index": int(item.get("index", len(images))), "filename": filename})
-            state["images"] = images
-            if state.get("status") in {"queued", "generating", "cancelling"}:
-                state["status"] = "partial" if images else "cancelled"
-                state["error"] = "" if images else "Генерация прервана перезапуском сервера"
+            if state.get("status") in {"queued", "generating", "cancelling"} and not generation_active_elsewhere:
+                has_images = bool(state.get("images"))
+                state["status"] = "partial" if has_images else "cancelled"
+                state["error"] = "" if has_images else "Генерация прервана перезапуском сервера"
                 state["detail"] = "Генерация прервана перезапуском сервера"
             ELEMENTARY_JOBS[job_id] = state
             for video_job_id in state.get("video_job_ids") or []:
@@ -3632,7 +3713,7 @@ def _recover_elementary_jobs() -> None:
                         jobs[str(video_job_id)] = video_state
                 except (OSError, ValueError, TypeError, json.JSONDecodeError):
                     continue
-            if state.get("status") in {"partial", "error"} and state_path.exists():
+            if not generation_active_elsewhere and state.get("status") in {"partial", "error"} and state_path.exists():
                 _save_elementary_job(job_id)
         except (OSError, ValueError, TypeError, json.JSONDecodeError):
             continue
@@ -4618,75 +4699,107 @@ async def _run_elementary_generation(job_id: str) -> None:
             detail="Генерация остановилась; готовые варианты сохранены",
         )
     finally:
-        _save_elementary_job(job_id)
-        ELEMENTARY_TASKS.pop(job_id, None)
-        ELEMENTARY_CANCEL_EVENTS.pop(job_id, None)
+        try:
+            _save_elementary_job(job_id)
+        finally:
+            ELEMENTARY_TASKS.pop(job_id, None)
+            ELEMENTARY_CANCEL_EVENTS.pop(job_id, None)
+            lock_fd = ELEMENTARY_GENERATION_LOCK_FDS.pop(job_id, None)
+            if lock_fd is not None:
+                _release_elementary_generation_lock(lock_fd)
+
+
+def _normalize_elementary_form_text(value: str, *, field_label: str, max_length: int) -> str:
+    normalized = value.replace("\r\n", "\n").replace("\r", "\n")
+    if len(normalized) > max_length:
+        raise HTTPException(422, f"{field_label}: максимум {max_length} символов.")
+    return normalized
 
 
 @app.post("/api/elementary/generate", status_code=202)
 async def start_elementary_generation(
     request: Request,
-    exact_text: str = Form(..., min_length=1, max_length=800),
-    caption: str = Form("", max_length=2000),
+    exact_text: str = Form(..., min_length=1, max_length=1600),
+    caption: str = Form("", max_length=4000),
     youtube_title: str = Form("", max_length=119),
     reference: Optional[UploadFile] = File(None),
 ):
     _require_loopback_development_queue(request)
+    exact_text = _normalize_elementary_form_text(
+        exact_text, field_label="Текст на изображении", max_length=800,
+    )
+    caption = _normalize_elementary_form_text(
+        caption, field_label="Подпись Instagram", max_length=2000,
+    )
+    youtube_title = _normalize_elementary_form_text(
+        youtube_title, field_label="Заголовок YouTube", max_length=119,
+    )
     if not exact_text.strip():
         raise HTTPException(400, "Введите точный текст для изображения")
     async with ELEMENTARY_JOB_LOCK:
-        if any(item.get("status") in {"queued", "generating", "cancelling"} for item in ELEMENTARY_JOBS.values()):
+        generation_lock_fd = _acquire_elementary_generation_lock()
+        if generation_lock_fd is None:
             raise HTTPException(409, "Дождитесь завершения текущей генерации")
-        job_id = uuid.uuid4().hex
-        directory = _elementary_job_dir(job_id)
-        directory.mkdir(parents=True, exist_ok=False)
-        reference_filename = ""
-        if reference is not None and reference.filename:
-            contents = await reference.read(elementary_tools.MAX_REFERENCE_BYTES + 1)
-            if len(contents) > elementary_tools.MAX_REFERENCE_BYTES:
-                shutil.rmtree(directory, ignore_errors=True)
-                raise HTTPException(413, "Референс должен быть не больше 12 МБ")
-            temporary_reference = directory / "reference.upload"
-            temporary_reference.write_bytes(contents)
-            try:
-                _width, _height, image_format = elementary_tools.validate_reference(temporary_reference)
-            except ValueError as exc:
-                shutil.rmtree(directory, ignore_errors=True)
-                raise HTTPException(400, str(exc)) from exc
-            reference_filename = f"reference.{image_format}"
-            temporary_reference.replace(directory / reference_filename)
-        state = {
-            "id": job_id,
-            "status": "queued",
-            "progress": 0,
-            "current_index": 0,
-            "exact_text": exact_text,
-            "caption": caption,
-            "youtube_title": youtube_title,
-            "reference_filename": reference_filename,
-            "images": [],
-            "error": "",
-            "detail": "Задание добавлено",
-            "created_at": datetime.now().isoformat(),
-        }
-        ELEMENTARY_JOBS[job_id] = state
-        ELEMENTARY_CANCEL_EVENTS[job_id] = threading.Event()
-        _save_elementary_job(job_id)
-        ELEMENTARY_TASKS[job_id] = asyncio.create_task(_run_elementary_generation(job_id))
+        lock_transferred = False
+        try:
+            if _has_active_elementary_job():
+                raise HTTPException(409, "Дождитесь завершения текущей генерации")
+            job_id = uuid.uuid4().hex
+            directory = _elementary_job_dir(job_id)
+            directory.mkdir(parents=True, exist_ok=False)
+            reference_filename = ""
+            if reference is not None and reference.filename:
+                contents = await reference.read(elementary_tools.MAX_REFERENCE_BYTES + 1)
+                if len(contents) > elementary_tools.MAX_REFERENCE_BYTES:
+                    shutil.rmtree(directory, ignore_errors=True)
+                    raise HTTPException(413, "Референс должен быть не больше 12 МБ")
+                temporary_reference = directory / "reference.upload"
+                temporary_reference.write_bytes(contents)
+                try:
+                    _width, _height, image_format = elementary_tools.validate_reference(temporary_reference)
+                except ValueError as exc:
+                    shutil.rmtree(directory, ignore_errors=True)
+                    raise HTTPException(400, str(exc)) from exc
+                reference_filename = f"reference.{image_format}"
+                temporary_reference.replace(directory / reference_filename)
+            state = {
+                "id": job_id,
+                "status": "queued",
+                "progress": 0,
+                "current_index": 0,
+                "exact_text": exact_text,
+                "caption": caption,
+                "youtube_title": youtube_title,
+                "reference_filename": reference_filename,
+                "images": [],
+                "error": "",
+                "detail": "Задание добавлено",
+                "created_at": datetime.now().isoformat(),
+            }
+            ELEMENTARY_JOBS[job_id] = state
+            ELEMENTARY_CANCEL_EVENTS[job_id] = threading.Event()
+            _save_elementary_job(job_id)
+            task = asyncio.create_task(_run_elementary_generation(job_id))
+            ELEMENTARY_GENERATION_LOCK_FDS[job_id] = generation_lock_fd
+            lock_transferred = True
+            ELEMENTARY_TASKS[job_id] = task
+        finally:
+            if not lock_transferred:
+                _release_elementary_generation_lock(generation_lock_fd)
     return _elementary_public_state(state)
 
 
 @app.get("/api/elementary")
 async def list_elementary_jobs(request: Request):
     _require_loopback_development_queue(request)
-    recent = sorted(ELEMENTARY_JOBS.values(), key=lambda item: str(item.get("created_at") or ""), reverse=True)
+    recent = sorted(_all_elementary_jobs(), key=lambda item: str(item.get("created_at") or ""), reverse=True)
     return {"jobs": [_elementary_public_state(item) for item in recent[:20]]}
 
 
 @app.get("/api/elementary/{job_id}")
 async def get_elementary_job(job_id: str, request: Request):
     _require_loopback_development_queue(request)
-    state = ELEMENTARY_JOBS.get(job_id)
+    state = _current_elementary_job(job_id)
     if state is None:
         raise HTTPException(404, "Задание «Элементарные» не найдено")
     return _elementary_public_state(state)
@@ -4695,7 +4808,7 @@ async def get_elementary_job(job_id: str, request: Request):
 @app.post("/api/elementary/{job_id}/cancel", status_code=202)
 async def cancel_elementary_job(job_id: str, request: Request):
     _require_loopback_development_queue(request)
-    state = ELEMENTARY_JOBS.get(job_id)
+    state = _current_elementary_job(job_id)
     if state is None:
         raise HTTPException(404, "Задание «Элементарные» не найдено")
     if state.get("status") == "cancelling":
@@ -4704,6 +4817,8 @@ async def cancel_elementary_job(job_id: str, request: Request):
         raise HTTPException(409, "Генерация уже завершена")
     cancel_event = ELEMENTARY_CANCEL_EVENTS.get(job_id)
     if cancel_event is None:
+        if _elementary_generation_lock_is_held():
+            raise HTTPException(409, "Задание выполняется в другом процессе; остановка из этого окна недоступна")
         state.update(status="cancelled", error="", detail="Остановлено пользователем")
     else:
         cancel_event.set()
@@ -4715,7 +4830,7 @@ async def cancel_elementary_job(job_id: str, request: Request):
 @app.get("/api/elementary/{job_id}/images/{index}")
 async def get_elementary_image(job_id: str, index: int, request: Request):
     _require_loopback_development_queue(request)
-    state = ELEMENTARY_JOBS.get(job_id)
+    state = _current_elementary_job(job_id)
     if state is None:
         raise HTTPException(404, "Задание «Элементарные» не найдено")
     image = next((item for item in state.get("images") or [] if int(item.get("index", -1)) == index), None)
@@ -4732,7 +4847,7 @@ async def get_elementary_image(job_id: str, index: int, request: Request):
 @app.post("/api/elementary/{job_id}/videos", status_code=201)
 async def create_elementary_videos(job_id: str, payload: ElementaryVideosInput, request: Request):
     _require_loopback_development_queue(request)
-    state = ELEMENTARY_JOBS.get(job_id)
+    state = _current_elementary_job(job_id)
     if state is None or state.get("status") not in {"done", "partial", "cancelled"}:
         raise HTTPException(409, "Сначала дождитесь готовых вариантов")
     selected_indices = list(dict.fromkeys(payload.selected_indices))

@@ -392,12 +392,26 @@ def list_page(page: int = 1, page_size: int = 10) -> dict:
             "scheduled_at ASC, created_at DESC, id DESC LIMIT ? OFFSET ?",
             (page_size, offset),
         ).fetchall()
+        next_row = connection.execute(
+            "SELECT id, display_title, platform, scheduled_at FROM publication_queue "
+            "WHERE status = 'queued' ORDER BY scheduled_at ASC, created_at ASC, id ASC LIMIT 1"
+        ).fetchone()
+        has_active_publication = connection.execute(
+            "SELECT 1 FROM publication_queue WHERE status IN ('preparing','publishing') LIMIT 1"
+        ).fetchone() is not None
     return {
         "items": [_as_item(row) for row in rows],
         "total": total,
         "page": page,
         "page_size": page_size,
         "pages": pages,
+        "next_publication": {
+            "id": str(next_row["id"]),
+            "display_title": str(next_row["display_title"]),
+            "platform": str(next_row["platform"]),
+            "scheduled_at": str(next_row["scheduled_at"]),
+        } if next_row else None,
+        "has_active_publication": has_active_publication,
     }
 
 
