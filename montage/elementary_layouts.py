@@ -211,7 +211,8 @@ def _partition(items: list[str], boxes: list[tuple[int, int, int, int]]) -> list
     return groups
 
 
-def _wrap(draw: ImageDraw.ImageDraw, text: str, font: ImageFont.ImageFont, max_width: int) -> list[str]:
+def _wrap(draw: ImageDraw.ImageDraw, text: str, font: ImageFont.ImageFont, max_width: int,
+          *, split_long_words: bool = True) -> list[str]:
     result = []
     for raw in text.split("\n"):
         words = raw.split(" ")
@@ -227,6 +228,8 @@ def _wrap(draw: ImageDraw.ImageDraw, text: str, font: ImageFont.ImageFont, max_w
             if draw.textbbox((0, 0), token, font=font)[2] <= max_width:
                 line = token
             else:
+                if not split_long_words:
+                    raise ValueError("Слово не помещается в текстовую область")
                 # Long unbroken URLs/words: split without dropping characters.
                 fragment = ""
                 for char in token:
@@ -242,10 +245,14 @@ def _wrap(draw: ImageDraw.ImageDraw, text: str, font: ImageFont.ImageFont, max_w
 
 
 def _fit(draw: ImageDraw.ImageDraw, text: str, family: str,
-         w: int, h: int, start: int, minimum: int) -> tuple[ImageFont.ImageFont, list[str], int]:
+         w: int, h: int, start: int, minimum: int,
+         *, split_long_words: bool = True) -> tuple[ImageFont.ImageFont, list[str], int]:
     for size in range(start, minimum - 1, -2):
         font = _font(family, size)
-        lines = _wrap(draw, text, font, w)
+        try:
+            lines = _wrap(draw, text, font, w, split_long_words=split_long_words)
+        except ValueError:
+            continue
         leading = int(size * 1.28)
         if len(lines) * leading <= h:
             return font, lines, leading
@@ -305,10 +312,12 @@ def _fit_partition(items: list[str], boxes: list[tuple[int, int, int, int]],
 
 def _paint_text(draw: ImageDraw.ImageDraw, box: tuple[int, int, int, int], text: str,
                 font_style: str, start: int, floor: int, color: tuple[int, int, int],
-                *, centered: bool = False, padding: int = 20) -> int:
+                *, centered: bool = False, padding: int = 20,
+                split_long_words: bool = True) -> int:
     x, y, w, h = box
     avail_w, avail_h = w - 2 * padding, h - 2 * padding
-    font, lines, leading = _fit(draw, text, font_style, avail_w, avail_h, start, floor)
+    font, lines, leading = _fit(draw, text, font_style, avail_w, avail_h, start, floor,
+                                split_long_words=split_long_words)
     ty = y + padding + max(0, (avail_h - len(lines) * leading) // 2)
     for line in lines:
         if not line:
@@ -380,7 +389,8 @@ def render_diverse_card(source: Path, text: str, output: Path, *, variant_index:
         is_narrow = tw < 400
         _paint_text(draw, (tx + 22, ty + 10, tw - 28, th - 20), title,
                     plan["typography"]["title"], 76 if not is_narrow else 60,
-                    29, title_ink, centered=family in {"editorial_columns", "modular_quadrants"}, padding=18)
+                    29, title_ink, centered=family in {"editorial_columns", "modular_quadrants"}, padding=18,
+                    split_long_words=False)
     if items:
         groups = _fit_partition(items, body_boxes, draw, plan["typography"]["body"])
         if groups is None:

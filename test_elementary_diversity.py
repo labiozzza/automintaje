@@ -64,6 +64,17 @@ class DiversificationTests(unittest.TestCase):
       bx,by,bw,bh=b
       self.assertTrue(ax+aw<=bx or bx+bw<=ax or ay+ah<=by or by+bh<=ay,
                       '%s boxes overlap: %r and %r' % (family,a,b))
+ def test_long_headline_wraps_only_at_word_boundaries(self):
+  title,_,_ = lib._rgb_text(TEXT)
+  draw=ImageDraw.Draw(Image.new('RGB',(1080,1920)))
+  for seed in ('edv2-acceptance-run-01-362af98','edv2-acceptance-run-02-362af98'):
+   for index in range(10):
+    plan=lib.design_plan(index,seed)
+    title_box,_=lib._rects(plan['family'],1460,plan['geometry_jitter'],plan['layout_flip'])
+    _,_,width,height=title_box
+    _,lines,_=lib._fit(draw,title,plan['typography']['title'],width-64,height-56,
+                       60 if width<400 else 76,29,split_long_words=False)
+    self.assertEqual(' '.join(' '.join(lines).split()),title)
  def test_render_all_short(self):
   thumbs=[]
   for i in range(10):
