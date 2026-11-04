@@ -29,6 +29,7 @@ from .color_pipeline import (
 )
 from .progress_tracker import PENDING, ProgressTracker, montage_plan
 from .secrets_env import load_secrets_env, get_software_defaults, media_repo_dir
+from .overlay_transitions import normalize_transition
 from .silence_trim import (
     build_concat_filter,
     ceil_fraction,
@@ -1394,6 +1395,7 @@ def render_montage(
                 "kind": "image",
                 "image_path": str(image_path),
                 "name": str(raw.get("name") or image_path.name),
+                "transition": normalize_transition(raw.get("transition")),
             })
         else:
             animation_id = str(raw.get("animation_id") or raw.get("id") or "")

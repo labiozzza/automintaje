@@ -23,6 +23,11 @@ except ImportError:
         raw_bgr_to_yuv_filter,
     )
 
+try:
+    from .overlay_transitions import normalize_transition, transition_parameters
+except ImportError:
+    from overlay_transitions import normalize_transition, transition_parameters
+
 
 def ffprobe_meta(video: Path) -> dict:
     cmd = [shutil.which("ffprobe") or "ffprobe", "-v", "error", "-show_entries",
@@ -87,6 +92,25 @@ def resize_keep(img: Image.Image, size: int) -> Image.Image:
 
 def overlay_rgba(base: Image.Image, overlay: Image.Image, x: int, y: int) -> None:
     base.alpha_composite(overlay, (x, y))
+
+
+def transform_overlay_frame(image: Image.Image, *, scale: float, opacity: float) -> Image.Image:
+    """Apply the evaluated transform to one cached RGBA photo frame."""
+    scale = max(0.05, min(2.0, float(scale)))
+    opacity = max(0.0, min(1.0, float(opacity)))
+    if abs(scale - 1.0) <= 1e-6 and opacity >= 1.0:
+        return image
+    if abs(scale - 1.0) > 1e-6:
+        image = image.resize(
+            (max(1, round(image.width * scale)), max(1, round(image.height * scale))),
+            Image.Resampling.LANCZOS,
+        )
+    else:
+        image = image.copy()
+    if opacity < 1.0:
+        alpha = image.getchannel("A").point(lambda value: round(value * opacity))
+        image.putalpha(alpha)
+    return image
 
 
 def main() -> None:
@@ -193,6 +217,7 @@ def main() -> None:
             "z_index": int(raw.get("z_index") if raw.get("z_index") is not None else index),
             "motion": str(raw.get("motion") or "static"),
             "offset_x": int(raw.get("offset_x") or 0),
+            "transition": normalize_transition(raw.get("transition")) if kind == "image" else None,
         })
     prepared.sort(key=lambda item: item["z_index"])
 
@@ -233,13 +258,16 @@ def main() -> None:
                 frame_time = t if overlay["motion"] == "progress" else t - overlay["start"]
                 idx = int(frame_time * overlay["fps"]) % len(overlay["frames"])
                 img = overlay["frames"][idx]
+                params = transition_parameters(t, overlay["start"], overlay["end"], overlay["transition"])
+                if overlay["kind"] == "image":
+                    img = transform_overlay_frame(img, scale=params["scale"], opacity=params["opacity"])
                 if overlay["motion"] == "progress":
                     rel = min(1.0, (t - overlay["start"]) / max(0.001, overlay["end"] - overlay["start"]))
                     center_x = width * (0.10 + 0.80 * rel) + overlay["offset_x"]
                     center_y = height - img.height / 2 - bottom_padding
                 else:
-                    center_x = width * overlay["x"]
-                    center_y = height * overlay["y"]
+                    center_x = width * (overlay["x"] + params["offset_x"])
+                    center_y = height * (overlay["y"] + params["offset_y"])
                 x = int(center_x - img.width / 2)
                 y = int(center_y - img.height / 2)
                 overlay_rgba(base, img, x, y)

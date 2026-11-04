@@ -848,6 +848,7 @@ select option { background: var(--surface2); }
 }
 .overlay-clip.selected { box-shadow:0 0 0 2px rgba(255,255,255,.85),0 3px 10px rgba(0,0,0,.35); }
 .overlay-clip-label { display:block; padding:6px 13px; overflow:hidden; white-space:nowrap; text-overflow:ellipsis; font-size:11px; font-weight:700; pointer-events:none; }
+.overlay-transition-badge { position:absolute; right:12px; top:2px; font-size:10px; opacity:.85; pointer-events:none; }
 .overlay-clip-handle { position:absolute; top:0; bottom:0; width:10px; background:rgba(255,255,255,.2); cursor:ew-resize; }
 .overlay-clip-handle.left { left:0; border-right:1px solid rgba(255,255,255,.32); }
 .overlay-clip-handle.right { right:0; border-left:1px solid rgba(255,255,255,.32); }
@@ -1518,6 +1519,11 @@ input[type="file"]::file-selector-button:hover { border-color:var(--accent); }
                 <div class="setting-group"><label>Начало, сек</label><input type="number" id="overlayStart" min="0" step="0.05" oninput="updateSelectedOverlayFromInputs()"></div>
                 <div class="setting-group"><label>Конец, сек</label><input type="number" id="overlayEnd" min="0.05" step="0.05" oninput="updateSelectedOverlayFromInputs()"></div>
                 <div class="setting-group"><label>Размер, px</label><input type="number" id="overlaySize" min="20" max="1200" step="10" oninput="updateSelectedOverlayFromInputs()"></div>
+              </div>
+              <div class="overlay-transition-controls" style="display:grid;grid-template-columns:repeat(2,minmax(0,1fr));gap:10px;margin-top:12px">
+                <div class="setting-group"><label for="overlayTransitionIn">Анимация появления</label><select id="overlayTransitionIn" onchange="updateSelectedOverlayTransition()"><option value="none">Без анимации</option><option value="fade">Плавно</option><option value="pop">Увеличение</option><option value="slide-left">Вылет слева</option><option value="slide-right">Вылет справа</option><option value="slide-up">Вылет снизу</option><option value="zoom-in">Приближение</option><option value="bounce">Отскок</option></select></div>
+                <div class="setting-group"><label for="overlayTransitionOut">Анимация исчезновения</label><select id="overlayTransitionOut" onchange="updateSelectedOverlayTransition()"><option value="none">Без анимации</option><option value="fade">Плавно</option><option value="zoom-out">Уменьшение</option><option value="slide-down">Уход вниз</option></select></div>
+                <div class="setting-group" style="grid-column:1/-1"><label for="overlayTransitionDuration">Длительность: <span id="overlayTransitionDurationLabel">0.35</span> сек</label><input id="overlayTransitionDuration" type="range" min="0.15" max="0.8" step="0.05" value="0.35" oninput="updateSelectedOverlayTransition()"></div>
               </div>
               <div class="overlay-position" id="overlayPosition">X 0.50 · Y 0.50 · слой 1</div>
             </div>
@@ -4308,6 +4314,25 @@ function updateOverlayInspector(writeInputs = true) {
   }
   document.getElementById('overlayPosition').textContent =
     `X ${layout.x.toFixed(2)} · Y ${layout.y.toFixed(2)} · слой ${overlay.z_index + 1}`;
+  const transition = overlay.transition || {in:{type:'none',duration:.35},out:{type:'none',duration:.35}};
+  document.getElementById('overlayTransitionIn').value = transition.in?.type || 'none';
+  document.getElementById('overlayTransitionOut').value = transition.out?.type || 'none';
+  const transitionDuration = Number(transition.in?.duration || transition.out?.duration || .35);
+  document.getElementById('overlayTransitionDuration').value = String(clamp(transitionDuration, .15, .8));
+  document.getElementById('overlayTransitionDurationLabel').textContent = transitionDuration.toFixed(2);
+}
+
+function updateSelectedOverlayTransition() {
+  const overlay = selectedMontageOverlay();
+  if (!overlay) return;
+  const duration = clamp(Number(document.getElementById('overlayTransitionDuration').value) || .35, .15, .8);
+  overlay.transition = {
+    in:{type:document.getElementById('overlayTransitionIn').value,duration},
+    out:{type:document.getElementById('overlayTransitionOut').value,duration},
+  };
+  document.getElementById('overlayTransitionDurationLabel').textContent = duration.toFixed(2);
+  renderOverlayTimeline();
+  renderOverlayPreview();
 }
 
 function overlayLaneMap() {
@@ -4341,12 +4366,20 @@ function renderOverlayTimeline() {
     const left = clamp(overlay.start / duration * 100, 0, 100);
     const width = clamp((overlay.end - overlay.start) / duration * 100, .5, 100 - left);
     const lane = lanes.map.get(overlay.uid) || 0;
-    return `<div class="overlay-clip${overlay.uid === selectedOverlayUid ? ' selected' : ''}" data-overlay-uid="${encodeURIComponent(overlay.uid)}" style="left:${left}%;width:${width}%;top:${42 + lane * 38}px">
+    const transitionType = [overlay.transition?.in?.type, overlay.transition?.out?.type].find(type => type && type !== 'none') || '';
+    return `<div class="overlay-clip${overlay.uid === selectedOverlayUid ? ' selected' : ''}" data-overlay-uid="${encodeURIComponent(overlay.uid)}" style="left:${left}%;width:${width}%;top:${42 + lane * 38}px" title="Правый клик — анимация">
       <span class="overlay-clip-handle left" data-resize="left"></span>
       <span class="overlay-clip-label">${esc(overlay.name)}</span>
+      ${transitionType ? `<span class="overlay-transition-badge">✦ ${esc(transitionType)}</span>` : ''}
       <span class="overlay-clip-handle right" data-resize="right"></span>
     </div>`;
   }).join('') + `<div class="overlay-timeline-caption">Наложения</div><div class="overlay-timeline-playhead" style="top:38px;left:${clamp((Number(document.getElementById('projectPreviewVideo').currentTime) || 0) / duration * 100, 0, 100)}%"></div>` + overlayAddButtonHtml();
+  root.querySelectorAll('.overlay-clip').forEach(clip => clip.addEventListener('contextmenu', event => {
+    event.preventDefault();
+    selectedOverlayUid = decodeURIComponent(clip.dataset.overlayUid || '');
+    renderOverlayEditor();
+    document.getElementById('overlayTransitionIn')?.focus({preventScroll:true});
+  }));
 }
 
 function mountOverlayPreviewItem(item, uid) {
@@ -4476,14 +4509,46 @@ function renderOverlayPreview() {
     const maxSize = Math.max(20, geometry.size * sourceScale);
     item.style.width = `${ratio >= 1 ? maxSize : maxSize * ratio}px`;
     item.style.height = `${ratio >= 1 ? maxSize / ratio : maxSize}px`;
-    item.style.left = `${geometry.x * 100}%`;
-    item.style.top = `${geometry.y * 100}%`;
+    const transition = overlay.transition || {in:{type:'none',duration:.35},out:{type:'none',duration:.35}};
+    const params = overlayTransitionParameters(time, overlay.start, overlay.end, transition);
+    item.style.left = `${(geometry.x + params.offsetX) * 100}%`;
+    item.style.top = `${(geometry.y + params.offsetY) * 100}%`;
+    item.style.opacity = String(params.opacity);
+    item.style.transform = `translate(-50%, -50%) scale(${params.scale})`;
     item.style.zIndex = String(overlay.z_index + 1);
     item.classList.toggle('selected', overlay.uid === selectedOverlayUid);
   }
   for (const item of [...layer.children]) {
     if (!active.has(item.dataset.overlayUid)) item.remove();
   }
+}
+
+function overlayTransitionParameters(time, start, end, transition) {
+  const clamp01 = value => value <= 1e-12 ? 0 : value >= 1-1e-12 ? 1 : Math.max(0, Math.min(1, value));
+  const ease = p => 1 - Math.pow(1 - p, 3);
+  const phase = (value, progress, entering) => {
+    const p = clamp01(progress);
+    if (value === 'fade') return {a:entering?p:1-p,s:1,x:0,y:0};
+    if (value === 'pop') return {a:1,s:.55+.45*(1+2.70158*Math.pow(p-1,3)+1.70158*Math.pow(p-1,2)),x:0,y:0};
+    if (value === 'slide-left') return {a:1,s:1,x:-1.1*(1-ease(p)),y:0};
+    if (value === 'slide-right') return {a:1,s:1,x:1.1*(1-ease(p)),y:0};
+    if (value === 'slide-up') return {a:1,s:1,x:0,y:1.1*(1-ease(p))};
+    if (value === 'zoom-in') return {a:1,s:.65+.35*ease(p),x:0,y:0};
+    if (value === 'bounce') {
+      const pts=[[0,.42],[.58,1.08],[.78,.94],[.91,1.025],[1,1]];
+      for (let i=0;i<pts.length-1;i++) if (p<=pts[i+1][0]) { const r=(p-pts[i][0])/(pts[i+1][0]-pts[i][0]); return {a:1,s:pts[i][1]+(pts[i+1][1]-pts[i][1])*r,x:0,y:0}; }
+      return {a:1,s:1,x:0,y:0};
+    }
+    if (value === 'zoom-out') return {a:1,s:1-.35*ease(p),x:0,y:0};
+    if (value === 'slide-down') return {a:1,s:1,x:0,y:1.1*ease(p)};
+    return {a:1,s:1,x:0,y:0};
+  };
+  const length = Math.max(0, end-start);
+  const incoming=transition.in||{type:'none',duration:.35}, outgoing=transition.out||{type:'none',duration:.35};
+  const di=Math.min(Number(incoming.duration)||.35,length/2), dout=Math.min(Number(outgoing.duration)||.35,length/2);
+  const a=phase(incoming.type||'none',di<=0||time>=start+di?1:(time-start)/di,true);
+  const b=phase(outgoing.type||'none',dout<=0||time<=end-dout?0:(time-(end-dout))/dout,false);
+  return {opacity:a.a*b.a,scale:Math.max(.05,Math.min(2,a.s*b.s)),offsetX:a.x+b.x,offsetY:a.y+b.y};
 }
 
 function renderOverlayEditor() {
@@ -5219,6 +5284,7 @@ async function startMontage() {
       y: overlay.y,
       size: overlay.size,
       mirror_layout: overlay.mirror_layout || null,
+      transition: overlay.transition || null,
       z_index: index,
     };
     form.append('overlay_files', overlay.file, overlay.file.name);

@@ -23,6 +23,8 @@ class PhotoDirectorTests(unittest.TestCase):
             {'photo_index': 0, 'start': 1.3, 'end': 3.1,
              'normal': {'x': 0.75, 'y': .30, 'size': 300},
              'mirrored': {'x': .25, 'y': .32, 'size': 320},
+             'transition': {'in': {'type': 'pop', 'duration': .25},
+                            'out': {'type': 'fade', 'duration': .2}},
              'reason': 'Речь об интерьере'}]}
         with mock.patch.object(photo_director.opencode_client, 'ask_json', return_value=response) as model:
             result = photo_director.plan_photo_inserts(
@@ -32,6 +34,7 @@ class PhotoDirectorTests(unittest.TestCase):
         self.assertEqual(result['model'], 'openrouter/openai/gpt-6-luna')
         self.assertEqual(len(result['inserts']), 1)
         self.assertLess(result['inserts'][0]['mirrored']['x'], result['inserts'][0]['normal']['x'])
+        self.assertEqual(result['inserts'][0]['transition']['in']['type'], 'pop')
         args, kwargs = model.call_args
         self.assertEqual(len(kwargs['attachments']), 3)  # photo, normal frame, mirrored frame
         self.assertIn('открыли новый салон', args[0])

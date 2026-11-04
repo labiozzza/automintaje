@@ -5388,6 +5388,11 @@ async def start_montage(
             }
             overlay_kind = str(raw.get("kind") or "")
             if overlay_kind == "image":
+                from montage.overlay_transitions import normalize_transition
+                try:
+                    overlay["transition"] = normalize_transition(raw.get("transition"))
+                except ValueError as exc:
+                    raise HTTPException(400, f"Анимация наложения {index + 1}: {exc}") from exc
                 alternate = raw.get("mirror_layout")
                 if alternate is not None:
                     if not isinstance(alternate, dict):

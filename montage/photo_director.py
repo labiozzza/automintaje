@@ -17,6 +17,7 @@ from typing import Any, Optional
 from PIL import Image, ImageOps, UnidentifiedImageError
 
 from . import opencode_client
+from .overlay_transitions import normalize_transition
 
 MAX_PHOTOS = 12
 MAX_FRAMES = 4
@@ -153,11 +154,13 @@ def _validate(raw: dict[str, Any], photo_dims: list[tuple[int, int]],
                 raise ValueError("Длительность вставки должна быть от 0,4 до 6 секунд")
             normal = _layout(item["normal"], photo_dims[index], width, height)
             mirrored = _layout(item["mirrored"], photo_dims[index], width, height)
+            transition = normalize_transition(item.get("transition"))
         except (KeyError, ValueError, TypeError) as exc:
             raise ValueError(f"Некорректная AI фото-вставка: {exc}") from exc
         placements.append({
             "photo_index": index, "start": round(start, 3), "end": round(min(duration, end), 3),
             "normal": normal, "mirrored": mirrored,
+            "transition": transition,
             "reason": str(item.get("reason") or "")[:220],
         })
     placements.sort(key=lambda p: (p["start"], p["end"]))
@@ -213,11 +216,22 @@ def plan_photo_inserts(photos: list[tuple[str, bytes]], frames: list[bytes],
             "а располагай оригинальную фотографию относительно говорящего. "
             "Не закрывай лицо, руки при существенных жестах и нижние 22% кадра (субтитры). "
             "Размещай вставки в момент соответствующих слов, обычно на 1–3 секунды, без наложения во времени. "
+            "Подбирай вход и выход по смыслу/ритму: спокойное объяснение — fade или zoom-in, "
+            "эмоциональный акцент — pop, новый тезис — slide-left/slide-right/slide-up, "
+            "bounce используй редко и только для сильного акцента. Не повторяй один эффект во всех вставках "
+            "и не назначай разные эффекты автоматически каждой фотографии. "
+            "Выбирай только зарегистрированные пресеты, никогда не выдавай код/формулы. Длительность каждого "
+            "эффекта 0.15–0.8 секунды, обычно 0.35; сервер ограничит эффекты для короткой вставки. "
             "Нет правила использовать все фотографии. Модель НЕ генерирует код или изображения. "
             "Выдай ТОЛЬКО JSON объект вида "
             "{\"inserts\":[{\"photo_index\":0,\"start\":1.2,\"end\":3.5,"
             "\"normal\":{\"x\":0.70,\"y\":0.30,\"size\":350},"
-            "\"mirrored\":{\"x\":0.27,\"y\":0.32,\"size\":360},\"reason\":\"почему по смыслу\"}]}. "
+            "\"mirrored\":{\"x\":0.27,\"y\":0.32,\"size\":360},"
+            "\"transition\":{\"in\":{\"type\":\"fade\",\"duration\":0.35},"
+            "\"out\":{\"type\":\"fade\",\"duration\":0.2}},"
+            "\"reason\":\"почему по смыслу\"}]}. "
+            "Для in разрешены none, fade, pop, slide-left, slide-right, slide-up, zoom-in, bounce; "
+            "для out — none, fade, zoom-out, slide-down. "
             "x,y — центр фото в долях ширины/высоты, size — длина большей стороны фото в пикселях исходного видео. "
             f"Размер видео {width}x{height}, продолжительность {duration:.2f} c. "
             f"Фотографии: {json.dumps(photo_info, ensure_ascii=False)}. "

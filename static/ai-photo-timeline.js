@@ -146,6 +146,7 @@ async function runAiPhotoDirector() {
         start:insert.start, end:insert.end,
         x:insert.normal.x, y:insert.normal.y, size:insert.normal.size,
         mirror_layout:{...insert.mirrored}, reason:insert.reason || '',
+        transition:insert.transition || {in:{type:'none',duration:.35},out:{type:'none',duration:.35}},
         z_index:0, fps:1, frames:[imageUrl],
       };
     });
