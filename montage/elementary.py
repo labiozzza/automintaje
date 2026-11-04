@@ -270,6 +270,11 @@ def overlay_exact_text(source: Path, text: str, output: Path, *, variant_index: 
     """Render the same copy through one of ten visually distinct learning-card layouts."""
     if not text or not text.strip():
         raise ValueError("Текст для изображения не должен быть пустым")
+    if not reference_mode:
+        # Freeform no-reference compositions. Existing reference-led renderer is untouched.
+        from .elementary_layouts import render_diverse_card
+        return render_diverse_card(source, text, output,
+                                   variant_index=variant_index, style_seed=style_seed)
     if reference_mode:
         theme = _VARIANT_LAYOUTS[0]
     else:
@@ -509,6 +514,21 @@ def write_brief(path: Path, *, exact_text: str, visual_direction: str, reference
             "Use portrait image dimensions suitable for a 9:16 crop.",
         ],
     }
+    if not has_reference:
+        from .elementary_layouts import brief_fields
+        payload.update(brief_fields(index, seed, str(exact_text)))
+        payload["platform_safe_zone"]["note"] = (
+            "Platform safe bounds remain mandatory. Text composition varies by "
+            "composition_plan: there is no mandatory centered card. "
+            "Keep detailed art mainly toward outer edges."
+        )
+        payload["requirements"] = [
+            instruction.replace(
+                "Compose the supporting illustration around the platform_safe_zone so app text remains centered, readable, and clear of Reels/Shorts controls.",
+                "Respect platform-safe bounds and the variable layout in composition_plan. Avoid a fixed centered-card composition; keep art behind text areas subdued."
+            )
+            for instruction in payload["requirements"]
+        ]
     path = Path(path)
     path.parent.mkdir(parents=True, exist_ok=True)
     temporary = path.with_suffix(path.suffix + ".tmp")
