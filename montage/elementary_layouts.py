@@ -45,22 +45,30 @@ PALETTES = (
 
 FONTS = {
     "condensed": (
+        r"C:\Windows\Fonts\arialn.ttf",
+        r"C:\Windows\Fonts\arialbd.ttf",
         "/System/Library/Fonts/Supplemental/Arial Narrow Bold.ttf",
         "/System/Library/Fonts/Supplemental/Arial.ttf",
         "/usr/share/fonts/truetype/dejavu/DejaVuSansCondensed-Bold.ttf",
     ),
     "serif": (
+        r"C:\Windows\Fonts\georgiab.ttf",
+        r"C:\Windows\Fonts\georgia.ttf",
         "/System/Library/Fonts/Supplemental/Georgia Bold.ttf",
         "/System/Library/Fonts/Supplemental/Georgia.ttf",
         "/usr/share/fonts/truetype/dejavu/DejaVuSerif-Bold.ttf",
         "/usr/share/fonts/truetype/liberation2/LiberationSerif-Bold.ttf",
     ),
     "mono": (
+        r"C:\Windows\Fonts\courbd.ttf",
+        r"C:\Windows\Fonts\cour.ttf",
         "/System/Library/Fonts/Supplemental/Courier New Bold.ttf",
         "/System/Library/Fonts/Supplemental/Courier New.ttf",
         "/usr/share/fonts/truetype/dejavu/DejaVuSansMono-Bold.ttf",
     ),
     "sans": (
+        r"C:\Windows\Fonts\arialbd.ttf",
+        r"C:\Windows\Fonts\arial.ttf",
         "/System/Library/Fonts/Supplemental/Arial Bold.ttf",
         "/System/Library/Fonts/Supplemental/Arial.ttf",
         "/Library/Fonts/Arial.ttf",
@@ -120,7 +128,8 @@ def brief_fields(index: int, seed: str, exact_text: str = "") -> dict[str, Any]:
 
 
 def _font(family: str, size: int) -> ImageFont.ImageFont:
-    for candidate in FONTS.get(family, FONTS["sans"]) + FONTS["sans"]:
+    bundled_unicode_font = str(Path(__file__).resolve().parent / "fonts" / "ArialUnicode.ttf")
+    for candidate in FONTS.get(family, FONTS["sans"]) + FONTS["sans"] + (bundled_unicode_font,):
         try:
             if Path(candidate).is_file():
                 return ImageFont.truetype(candidate, size)

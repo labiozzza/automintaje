@@ -47,7 +47,12 @@ FONTS_DIR = MONAGE_DIR / "fonts"
 ANIMATIONS_DIR = MONAGE_DIR / "animations"
 FACE_MODEL = MODELS_DIR / "face_landmarker.task"
 DEFAULT_FONT = FONTS_DIR / "Comfortaa.ttf"
-SYSTEM_FONT = Path("/System/Library/Fonts/Helvetica.ttc")
+if os.name == "nt":
+    SYSTEM_FONT = Path(os.environ.get("WINDIR", r"C:\Windows")) / "Fonts" / "arial.ttf"
+elif sys.platform == "darwin":
+    SYSTEM_FONT = Path("/System/Library/Fonts/Helvetica.ttc")
+else:
+    SYSTEM_FONT = Path("/usr/share/fonts/truetype/dejavu/DejaVuSans.ttf")
 
 PYTHON = sys.executable
 
@@ -168,7 +173,11 @@ def font_options() -> list[dict[str, str]]:
         return []
     items = [{"id": DEFAULT_FONT.name, "name": "Comfortaa (встроен)", "path": str(DEFAULT_FONT)}]
     if SYSTEM_FONT.exists():
-        items.append({"id": "system", "name": "Системный (Helvetica)", "path": str(SYSTEM_FONT)})
+        items.append({
+            "id": "system",
+            "name": "Системный (Arial)" if os.name == "nt" else "Системный (Helvetica)",
+            "path": str(SYSTEM_FONT),
+        })
     return items
 
 

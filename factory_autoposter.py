@@ -3,7 +3,6 @@ from __future__ import annotations
 
 import argparse
 import csv
-import fcntl
 import json
 import os
 import plistlib
@@ -19,6 +18,7 @@ from datetime import datetime, timedelta, timezone
 from itertools import product
 from pathlib import Path
 from typing import Any, Callable, Iterator
+from file_lock import lock_exclusive_nonblocking, unlock
 
 from montage import engine
 
@@ -421,13 +421,15 @@ def start_progress_overlay(state_dir: Path) -> None:
             ],
             stdout=subprocess.DEVNULL,
             stderr=subprocess.DEVNULL,
-            start_new_session=True,
+            **({"start_new_session": True} if os.name != "nt" else {}),
         )
     except OSError:
         pass
 
 
 def start_statusbar(state_dir: Path) -> None:
+    if sys.platform != "darwin":
+        return
     source = PROJECT_DIR / "factory_statusbar.m"
     binary = state_dir / "factory-statusbar"
     try:
@@ -459,7 +461,7 @@ def show_progress_window(state_dir: Path) -> int:
     state_dir.mkdir(parents=True, exist_ok=True)
     with (state_dir / "progress-window.lock").open("w") as lock:
         try:
-            fcntl.flock(lock, fcntl.LOCK_EX | fcntl.LOCK_NB)
+            lock_exclusive_nonblocking(lock)
         except BlockingIOError:
             return 0
 
@@ -647,7 +649,14 @@ def write_failure_report(
     if logs:
         lines.extend(["", "Журнал:", *[redact(line) for line in logs[-100:]]])
     report.write_text("\n".join(lines).rstrip() + "\n", encoding="utf-8")
-    subprocess.run(["open", str(report)], check=False)
+    if sys.platform == "darwin":
+        subprocess.run(["open", str(report)], check=False)
+    elif os.name == "nt":
+        os.startfile(str(report))
+    else:
+        opener = shutil.which("xdg-open")
+        if opener:
+            subprocess.run([opener, str(report)], check=False)
     return report
 
 
@@ -656,7 +665,7 @@ def process_lock(state_dir: Path) -> Iterator[None]:
     state_dir.mkdir(parents=True, exist_ok=True)
     with (state_dir / "autoposter.lock").open("w") as lock:
         try:
-            fcntl.flock(lock, fcntl.LOCK_EX | fcntl.LOCK_NB)
+            lock_exclusive_nonblocking(lock)
         except BlockingIOError as exc:
             raise RuntimeError("Другая копия автопостера уже работает") from exc
         yield
@@ -1078,33 +1087,79 @@ def run_daemon(rendered_dir: Path, state_dir: Path) -> int:
                 break
 
 
-def install_agent(rendered_dir: Path, state_dir: Path) -> Path:
-    agents_dir = Path.home() / "Library" / "LaunchAgents"
-    agents_dir.mkdir(parents=True, exist_ok=True)
-    plist_path = agents_dir / f"{AGENT_LABEL}.plist"
-    payload = {
-        "Label": AGENT_LABEL,
-        "ProgramArguments": [
+def install_agent(rendered_dir: Path, state_dir: Path) -> str:
+    if os.name == "nt":
+        state_dir.mkdir(parents=True, exist_ok=True)
+        command = subprocess.list2cmdline([
             sys.executable,
             str(Path(__file__).resolve()),
             "--rendered-dir", str(rendered_dir),
             "--state-dir", str(state_dir),
             "daemon",
-        ],
-        "RunAtLoad": True,
-        "KeepAlive": True,
-        "ThrottleInterval": 10,
-        "ProcessType": "Background",
-        "EnvironmentVariables": {
-            "PATH": "/opt/homebrew/bin:/usr/local/bin:/usr/bin:/bin:/usr/sbin:/sbin",
-        },
-        "StandardOutPath": str(state_dir / "agent.stdout.log"),
-        "StandardErrorPath": str(state_dir / "agent.stderr.log"),
-    }
-    temporary = plist_path.with_suffix(".plist.tmp")
-    temporary.write_bytes(plistlib.dumps(payload))
-    os.replace(temporary, plist_path)
-    return plist_path
+        ])
+        subprocess.run(
+            [
+                shutil.which("schtasks") or "schtasks.exe",
+                "/Create", "/SC", "ONLOGON", "/TN", AGENT_LABEL,
+                "/TR", command, "/F",
+            ],
+            check=True,
+            capture_output=True,
+            text=True,
+        )
+        return f"Task Scheduler: {AGENT_LABEL}"
+    arguments = [
+        sys.executable,
+        str(Path(__file__).resolve()),
+        "--rendered-dir", str(rendered_dir),
+        "--state-dir", str(state_dir),
+        "daemon",
+    ]
+    if sys.platform == "darwin":
+        agents_dir = Path.home() / "Library" / "LaunchAgents"
+        agents_dir.mkdir(parents=True, exist_ok=True)
+        plist_path = agents_dir / f"{AGENT_LABEL}.plist"
+        payload = {
+            "Label": AGENT_LABEL,
+            "ProgramArguments": arguments,
+            "RunAtLoad": True,
+            "KeepAlive": True,
+            "ThrottleInterval": 10,
+            "ProcessType": "Background",
+            "EnvironmentVariables": {
+                "PATH": os.pathsep.join(
+                    dict.fromkeys(
+                        ["/opt/homebrew/bin", "/usr/local/bin", *os.environ.get("PATH", "").split(os.pathsep)]
+                    )
+                ),
+            },
+            "StandardOutPath": str(state_dir / "agent.stdout.log"),
+            "StandardErrorPath": str(state_dir / "agent.stderr.log"),
+        }
+        temporary = plist_path.with_suffix(".plist.tmp")
+        temporary.write_bytes(plistlib.dumps(payload))
+        os.replace(temporary, plist_path)
+        return str(plist_path)
+
+    unit_dir = Path.home() / ".config" / "systemd" / "user"
+    unit_dir.mkdir(parents=True, exist_ok=True)
+    unit_path = unit_dir / "automontaje-factory-autoposter.service"
+    unit_command = " ".join(
+        '"' + argument.replace("\\", "\\\\").replace('"', '\\"').replace("%", "%%") + '"'
+        for argument in arguments
+    )
+    unit_contents = (
+        "[Unit]\nDescription=Factory Autoposter\nAfter=network-online.target\n\n"
+        "[Service]\nType=simple\nExecStart=" + unit_command + "\n"
+        "Restart=always\nRestartSec=10\n\n[Install]\nWantedBy=default.target\n"
+    )
+    temporary = unit_path.with_suffix(".service.tmp")
+    temporary.write_text(unit_contents, encoding="utf-8")
+    os.replace(temporary, unit_path)
+    systemctl = shutil.which("systemctl")
+    if systemctl:
+        subprocess.run([systemctl, "--user", "daemon-reload"], check=True)
+    return str(unit_path)
 
 
 def status(connection: sqlite3.Connection, state_dir: Path) -> dict[str, Any]:
@@ -1173,7 +1228,7 @@ def parse_args() -> argparse.Namespace:
     subparsers.add_parser("publish-now", help=argparse.SUPPRESS)
     posting_parser = subparsers.add_parser("set-posting", help=argparse.SUPPRESS)
     posting_parser.add_argument("--enabled", choices=("0", "1"), required=True)
-    subparsers.add_parser("install-agent", help="Создать macOS LaunchAgent (без запуска)")
+    subparsers.add_parser("install-agent", help="Добавить автозапуск в Task Scheduler/LaunchAgent")
     return parser.parse_args()
 
 
@@ -1201,8 +1256,14 @@ def main() -> int:
     if args.command == "install-agent":
         validate_sources(rendered_dir)
         path = install_agent(rendered_dir, state_dir)
-        print(f"LaunchAgent создан, но не запущен: {path}")
-        print(f"Запуск: launchctl bootstrap gui/$(id -u) {path}")
+        if os.name == "nt":
+            print(f"Задание автозапуска зарегистрировано: {path}")
+        elif sys.platform == "darwin":
+            print(f"LaunchAgent создан, но не запущен: {path}")
+            print(f"Запуск: launchctl bootstrap gui/$(id -u) {path}")
+        else:
+            print(f"Systemd user unit создан, но не запущен: {path}")
+            print("Запуск: systemctl --user enable --now automontaje-factory-autoposter.service")
         return 0
     connection = connect_database(state_dir)
     try:

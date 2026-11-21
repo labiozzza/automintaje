@@ -4,6 +4,7 @@ import atexit
 import json
 import os
 import re
+import shutil
 import signal
 import subprocess
 import tempfile
@@ -156,6 +157,20 @@ def _terminate_tree(proc: subprocess.Popen) -> None:
     try:
         if proc.poll() is None:
             killed = False
+            if os.name == "nt":
+                taskkill = shutil.which("taskkill")
+                if taskkill:
+                    try:
+                        subprocess.run(
+                            [taskkill, "/F", "/T", "/PID", str(proc.pid)],
+                            stdout=subprocess.DEVNULL,
+                            stderr=subprocess.DEVNULL,
+                            timeout=10,
+                            check=False,
+                        )
+                        killed = proc.poll() is not None
+                    except (OSError, subprocess.SubprocessError):
+                        killed = False
             if hasattr(os, "killpg") and proc.pid:
                 try:
                     os.killpg(os.getpgid(proc.pid), signal.SIGKILL)
@@ -207,7 +222,7 @@ def run_agent_command(
             cwd=cwd,
             stdout=stdout_file,
             stderr=stderr_file,
-            start_new_session=True,
+            **({"start_new_session": True} if os.name != "nt" else {}),
         )
         _register_proc(proc)
         try:
@@ -323,7 +338,7 @@ def _run_attempt(
             env=allowed_env,
             stdout=subprocess.PIPE,
             stderr=subprocess.PIPE,
-            start_new_session=True,
+            **({"start_new_session": True} if os.name != "nt" else {}),
         )
         _register_proc(proc)
         lock = threading.Lock()

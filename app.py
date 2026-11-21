@@ -1,5 +1,4 @@
 import os, json, uuid, asyncio, subprocess, time, re, tempfile, hashlib, urllib.request, importlib, threading, gc, math, io, sys, secrets, sqlite3, ipaddress
-import fcntl
 import copy
 import shutil
 import traceback
@@ -17,6 +16,7 @@ from pydantic import BaseModel, Field
 
 import dev_queue
 import publication_queue
+from file_lock import lock_exclusive_nonblocking, unlock
 
 import whisper
 from pyannote.audio import Pipeline as DiarizationPipeline
@@ -3400,7 +3400,7 @@ def _acquire_elementary_generation_lock() -> Optional[int]:
     lock_path = ELEMENTARY_ROOT / ".generation.lock"
     fd = os.open(lock_path, os.O_CREAT | os.O_RDWR, 0o600)
     try:
-        fcntl.flock(fd, fcntl.LOCK_EX | fcntl.LOCK_NB)
+        lock_exclusive_nonblocking(fd)
     except BlockingIOError:
         os.close(fd)
         return None
@@ -3409,7 +3409,7 @@ def _acquire_elementary_generation_lock() -> Optional[int]:
 
 def _release_elementary_generation_lock(fd: int) -> None:
     try:
-        fcntl.flock(fd, fcntl.LOCK_UN)
+        unlock(fd)
     finally:
         os.close(fd)
 

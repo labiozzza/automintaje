@@ -131,7 +131,10 @@ def run_imagegen(
 
 
 def _font(size: int) -> ImageFont.FreeTypeFont | ImageFont.ImageFont:
+    bundled_unicode_font = Path(__file__).resolve().parent / "fonts" / "ArialUnicode.ttf"
     candidates = (
+        str(Path(os.environ.get("WINDIR", r"C:\Windows")) / "Fonts" / "arial.ttf"),
+        str(bundled_unicode_font),
         "/System/Library/Fonts/Supplemental/Arial.ttf",
         "/System/Library/Fonts/Supplemental/Arial Unicode.ttf",
         "/usr/share/fonts/truetype/dejavu/DejaVuSans-Bold.ttf",
