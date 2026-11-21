@@ -505,6 +505,26 @@ def set_status(queue_id: str, status: str, error: str = "") -> Optional[dict]:
             return _as_item(row)
 
 
+def retry_before_publish(queue_id: str, now: Optional[datetime] = None) -> Optional[dict]:
+    """Return a definitely-unsent network failure to the due queue immediately."""
+    current_text = iso_utc(now or utc_now())
+    with closing(_connect()) as connection:
+        with connection:
+            cursor = connection.execute(
+                "UPDATE publication_queue SET status = 'queued', scheduled_at = ?, "
+                "started_at = NULL, finished_at = NULL, progress_json = '{}', "
+                "error = '', force_now = 0, confirm_unknown = 0 "
+                "WHERE id = ? AND status IN ('preparing','publishing','failed')",
+                (current_text, queue_id),
+            )
+            if cursor.rowcount == 0:
+                return None
+            row = connection.execute(
+                "SELECT * FROM publication_queue WHERE id = ?", (queue_id,)
+            ).fetchone()
+            return _as_item(row)
+
+
 def publish_now(
     queue_id: str, confirm_unknown: bool = False, now: Optional[datetime] = None
 ) -> Optional[dict]:
@@ -533,6 +553,75 @@ def publish_now(
             return _as_item(updated)
 
 
+def requeue_failed_item(queue_id: str, now: Optional[datetime] = None) -> Optional[dict]:
+    """Return a failed item to the normal cadence without forcing immediate publish."""
+    current = (now or utc_now()).astimezone(timezone.utc)
+    current_text = iso_utc(current)
+    with closing(_connect()) as connection:
+        with connection:
+            row = connection.execute(
+                "SELECT * FROM publication_queue WHERE id = ?", (queue_id,)
+            ).fetchone()
+            if row is None:
+                return None
+            if row["status"] != "failed":
+                if row["status"] == "unknown":
+                    raise ValueError(
+                        "Результат публикации неизвестен. Сначала проверьте площадку, "
+                        "затем используйте «Повторить сейчас» с подтверждением."
+                    )
+                raise ValueError("В очередь можно вернуть только публикацию со статусом «Ошибка»")
+            connection.execute(
+                "UPDATE publication_queue SET status = 'queued', created_at = ?, scheduled_at = ?, "
+                "started_at = NULL, finished_at = NULL, progress_json = '{}', error = '', "
+                "confirm_unknown = 0, force_now = 0 WHERE id = ? AND status = 'failed'",
+                (current_text, current_text, queue_id),
+            )
+            _reschedule_pending(connection, row["platform"], now=current)
+            updated = connection.execute(
+                "SELECT * FROM publication_queue WHERE id = ?", (queue_id,)
+            ).fetchone()
+            return _as_item(updated)
+
+
+def resolve_unknown_item(
+    queue_id: str, resolution: str, now: Optional[datetime] = None
+) -> Optional[dict]:
+    """Resolve a manually reviewed outcome without blindly publishing again."""
+    if resolution not in {"published", "queued"}:
+        raise ValueError("Выберите: отметить опубликованной или вернуть в очередь")
+    current = (now or utc_now()).astimezone(timezone.utc)
+    current_text = iso_utc(current)
+    with closing(_connect()) as connection:
+        with connection:
+            row = connection.execute(
+                "SELECT * FROM publication_queue WHERE id = ?", (queue_id,)
+            ).fetchone()
+            if row is None:
+                return None
+            if row["status"] != "unknown":
+                raise ValueError("Разрешить вручную можно только запись со статусом «Проверить»")
+            if resolution == "published":
+                connection.execute(
+                    "UPDATE publication_queue SET status = 'published', error = '', "
+                    "finished_at = ?, force_now = 0, confirm_unknown = 0 "
+                    "WHERE id = ? AND status = 'unknown'",
+                    (current_text, queue_id),
+                )
+            else:
+                connection.execute(
+                    "UPDATE publication_queue SET status = 'queued', created_at = ?, scheduled_at = ?, "
+                    "started_at = NULL, finished_at = NULL, progress_json = '{}', error = '', "
+                    "confirm_unknown = 0, force_now = 0 WHERE id = ? AND status = 'unknown'",
+                    (current_text, current_text, queue_id),
+                )
+                _reschedule_pending(connection, row["platform"], now=current)
+            updated = connection.execute(
+                "SELECT * FROM publication_queue WHERE id = ?", (queue_id,)
+            ).fetchone()
+            return _as_item(updated)
+
+
 def cancel_queued_item(queue_id: str, now: Optional[datetime] = None) -> Optional[dict]:
     current = now or utc_now()
     with closing(_connect()) as connection:
@@ -542,13 +631,14 @@ def cancel_queued_item(queue_id: str, now: Optional[datetime] = None) -> Optiona
             ).fetchone()
             if row is None:
                 return None
-            if row["status"] != "queued":
-                raise ValueError("Уже начатую или завершённую публикацию нельзя убрать из очереди")
+            if row["status"] not in {"queued", "unknown"}:
+                raise ValueError("Удалить можно только ожидающую публикацию или результат со статусом «Проверить»")
             item = _as_item(row)
             connection.execute(
-                "DELETE FROM publication_queue WHERE id = ? AND status = 'queued'", (queue_id,)
+                "DELETE FROM publication_queue WHERE id = ? AND status IN ('queued', 'unknown')", (queue_id,)
             )
-            _reschedule_pending(connection, row["platform"], now=current)
+            if row["status"] == "queued":
+                _reschedule_pending(connection, row["platform"], now=current)
             item["status"] = "cancelled"
             item["error"] = "Удалено пользователем"
             item["finished_at"] = iso_utc(current)

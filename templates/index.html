@@ -1927,6 +1927,7 @@ input[type="file"]::file-selector-button:hover { border-color:var(--accent); }
       </div>
       <div class="elementary-actions">
         <button class="btn btn-primary" id="elementaryGenerateButton" type="button" onclick="startElementaryGeneration()">Подготовить 10 вариантов</button>
+        <button class="btn" id="elementaryResumeButton" type="button" onclick="resumeElementaryGeneration()" hidden>Продолжить</button>
         <button class="btn elementary-cancel" id="elementaryCancelButton" type="button" onclick="cancelElementaryGeneration()" hidden>Остановить</button>
       </div>
       <div class="elementary-progress" id="elementaryProgress" hidden>
@@ -2030,6 +2031,7 @@ let transcriptDirty = false;
 let elementaryJobId = localStorage.getItem('elementaryJobId') || '';
 let elementaryPollTimer = null;
 let selectedElementaryIndices = new Set();
+let elementarySavedExactText = '';
 
 const SPEAKER_COLORS = ['speaker-0','speaker-1','speaker-2','speaker-3','speaker-4','speaker-5'];
 
@@ -2498,12 +2500,20 @@ function renderElementaryJob(state) {
   document.getElementById('elementaryStatus').textContent = elementaryErrorMessage(state.error || state.detail || state.status, state.status || '');
   const isGenerating = ['queued', 'generating', 'cancelling'].includes(state.status);
   document.getElementById('elementaryGenerateButton').disabled = isGenerating;
+  const resumeButton = document.getElementById('elementaryResumeButton');
+  resumeButton.hidden = isGenerating || !['partial', 'error', 'cancelled'].includes(state.status)
+    || (state.images || []).length >= Number(state.total || 10)
+    || (elementarySavedExactText && document.getElementById('elementaryText').value !== elementarySavedExactText);
+  resumeButton.disabled = isGenerating;
   const cancelButton = document.getElementById('elementaryCancelButton');
   cancelButton.hidden = !isGenerating;
   cancelButton.disabled = state.status === 'cancelling';
   cancelButton.textContent = state.status === 'cancelling' ? 'Останавливаем…' : 'Остановить';
   document.querySelectorAll('.elementary-form input, .elementary-form textarea').forEach(input => { input.disabled = isGenerating; });
-  if (state.exact_text) document.getElementById('elementaryText').value = state.exact_text;
+  if (state.exact_text) {
+    elementarySavedExactText = state.exact_text;
+    document.getElementById('elementaryText').value = state.exact_text;
+  }
   updateElementaryTextCounter();
   if (state.caption !== undefined) document.getElementById('elementaryCaption').value = state.caption;
   if (state.youtube_title !== undefined) document.getElementById('elementaryYoutubeTitle').value = state.youtube_title;
@@ -2555,6 +2565,24 @@ async function startElementaryGeneration() {
   } catch (error) {
     button.disabled = false;
     document.getElementById('elementaryStatus').textContent = elementaryErrorMessage(error, 'Не удалось начать генерацию');
+  }
+}
+
+async function resumeElementaryGeneration() {
+  if (!elementaryJobId) return;
+  const button = document.getElementById('elementaryResumeButton');
+  button.disabled = true;
+  document.getElementById('elementaryStatus').textContent = 'Продолжаем с первого незавершённого варианта…';
+  document.getElementById('elementaryProgress').hidden = false;
+  try {
+    const response = await fetch(`/api/elementary/${encodeURIComponent(elementaryJobId)}/resume`, {method:'POST'});
+    const state = await response.json();
+    if (!response.ok) throw new Error(elementaryErrorMessage(state.detail, `HTTP ${response.status}`));
+    renderElementaryJob(state);
+    if (!elementaryPollTimer) elementaryPollTimer = setInterval(() => refreshElementaryJob().catch(() => {}), 1800);
+  } catch (error) {
+    button.disabled = false;
+    document.getElementById('elementaryStatus').textContent = elementaryErrorMessage(error, 'Не удалось продолжить генерацию');
   }
 }
 
@@ -7030,6 +7058,39 @@ function renderPublicationQueue() {
         now.addEventListener('click', () => publishQueueItemNow(item));
         actions.appendChild(now);
       }
+      if (item.status === 'failed') {
+        const requeue = document.createElement('button');
+        requeue.type = 'button';
+        requeue.className = 'btn';
+        requeue.textContent = 'Вернуть в очередь';
+        requeue.title = 'Публикация пойдёт по обычному расписанию';
+        requeue.addEventListener('click', () => requeueFailedPublication(item));
+        actions.appendChild(requeue);
+      }
+      if (item.status === 'unknown') {
+        const markPublished = document.createElement('button');
+        markPublished.type = 'button';
+        markPublished.className = 'btn';
+        markPublished.textContent = 'Отметить опубликованной';
+        markPublished.title = 'Результат проверен на площадке; повторной отправки не будет';
+        markPublished.addEventListener('click', () => resolveUnknownPublication(item, 'published'));
+        actions.appendChild(markPublished);
+
+        const requeue = document.createElement('button');
+        requeue.type = 'button';
+        requeue.className = 'btn';
+        requeue.textContent = 'Вернуть в очередь';
+        requeue.title = 'Используйте только если проверили, что публикации на площадке нет';
+        requeue.addEventListener('click', () => resolveUnknownPublication(item, 'queued'));
+        actions.appendChild(requeue);
+
+        const remove = document.createElement('button');
+        remove.type = 'button';
+        remove.className = 'btn';
+        remove.textContent = 'Удалить';
+        remove.addEventListener('click', () => cancelPublicationQueueItem(item));
+        actions.appendChild(remove);
+      }
       if (item.status === 'queued') {
         const cancel = document.createElement('button');
         cancel.type = 'button';
@@ -7239,8 +7300,47 @@ async function publishQueueItemNow(item) {
   }
 }
 
+async function requeueFailedPublication(item) {
+  try {
+    const response = await fetch(`/api/publication-queue/${encodeURIComponent(item.id)}/requeue`, {
+      method: 'POST',
+    });
+    const data = await response.json();
+    if (!response.ok) throw new Error(data.detail || `HTTP ${response.status}`);
+    setPublicationQueueStatus('Возвращено в очередь. Публикация пойдёт по обычному расписанию.', 'success');
+    await loadPublicationQueue(true);
+  } catch (error) {
+    setPublicationQueueStatus(`Не удалось вернуть публикацию в очередь: ${error.message}`, 'error');
+  }
+}
+
+async function resolveUnknownPublication(item, resolution) {
+  const confirmed = resolution === 'published'
+    ? window.confirm('Вы проверили площадку и убедились, что публикация размещена? Запись будет отмечена опубликованной, повторной отправки не будет.')
+    : window.confirm('Вы проверили площадку и публикации там нет? Запись вернётся в обычное расписание и не будет отправлена немедленно.')
+  if (!confirmed) return;
+  try {
+    const response = await fetch(`/api/publication-queue/${encodeURIComponent(item.id)}/resolve`, {
+      method: 'POST', headers: {'Content-Type': 'application/json'},
+      body: JSON.stringify({resolution}),
+    });
+    const data = await response.json();
+    if (!response.ok) throw new Error(data.detail || `HTTP ${response.status}`);
+    setPublicationQueueStatus(
+      resolution === 'published'
+        ? 'Запись отмечена опубликованной; повторной отправки не будет.'
+        : 'Возвращено в обычную очередь по расписанию.',
+      'success',
+    );
+    await loadPublicationQueue(true);
+  } catch (error) {
+    setPublicationQueueStatus(`Не удалось обновить результат: ${error.message}`, 'error');
+  }
+}
+
 async function cancelPublicationQueueItem(item) {
-  if (!window.confirm(`Убрать «${item.display_title || 'видео'}» из очереди публикаций?`)) return;
+  const verb = item.status === 'unknown' ? 'Удалить запись с неизвестным результатом' : 'Убрать';
+  if (!window.confirm(`${verb}: «${item.display_title || 'видео'}»?`)) return;
   try {
     const response = await fetch(`/api/publication-queue/${encodeURIComponent(item.id)}`, {
       method: 'DELETE',

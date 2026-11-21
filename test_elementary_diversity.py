@@ -75,6 +75,12 @@ class DiversificationTests(unittest.TestCase):
     _,lines,_=lib._fit(draw,title,plan['typography']['title'],width-64,height-56,
                        60 if width<400 else 76,29,split_long_words=False)
     self.assertEqual(' '.join(' '.join(lines).split()),title)
+ def test_narrow_serif_headline_checks_intermediate_font_sizes(self):
+  draw=ImageDraw.Draw(Image.new('RGB',(1080,1920)))
+  title='ТЕСТ: НАСКОЛЬКО ЛЕГКО У ТЕБЯ ЗАБРАТЬ ДЕНЬГИ?'
+  font,lines,_=lib._fit(draw,title,'serif',202,1079,60,24,split_long_words=False)
+  self.assertEqual(font.size,28)
+  self.assertEqual(' '.join(lines),title)
  def test_render_all_short(self):
   thumbs=[]
   for i in range(10):

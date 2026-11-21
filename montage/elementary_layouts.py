@@ -247,7 +247,9 @@ def _wrap(draw: ImageDraw.ImageDraw, text: str, font: ImageFont.ImageFont, max_w
 def _fit(draw: ImageDraw.ImageDraw, text: str, family: str,
          w: int, h: int, start: int, minimum: int,
          *, split_long_words: bool = True) -> tuple[ImageFont.ImageFont, list[str], int]:
-    for size in range(start, minimum - 1, -2):
+    # Check every integer size: stepping by two can skip the only readable
+    # size that fits a narrow Cyrillic headline (e.g. 28px between 30 and 26).
+    for size in range(start, minimum - 1, -1):
         font = _font(family, size)
         try:
             lines = _wrap(draw, text, font, w, split_long_words=split_long_words)
@@ -389,7 +391,8 @@ def render_diverse_card(source: Path, text: str, output: Path, *, variant_index:
         is_narrow = tw < 400
         _paint_text(draw, (tx + 22, ty + 10, tw - 28, th - 20), title,
                     plan["typography"]["title"], 76 if not is_narrow else 60,
-                    29, title_ink, centered=family in {"editorial_columns", "modular_quadrants"}, padding=18,
+                    24 if is_narrow else 29, title_ink,
+                    centered=family in {"editorial_columns", "modular_quadrants"}, padding=18,
                     split_long_words=False)
     if items:
         groups = _fit_partition(items, body_boxes, draw, plan["typography"]["body"])

@@ -2103,6 +2103,28 @@ def _save_montage_job(job_id: str) -> None:
     os.replace(temporary, target)
 
 
+def _load_saved_montage_job(job_id: str) -> Optional[dict]:
+    """Hydrate a missing montage without replacing the process's live state."""
+    job_id = str(job_id)
+    cached = jobs.get(job_id)
+    if (isinstance(cached, dict) and str(cached.get("id") or "") == job_id
+            and cached.get("kind") == "montage"):
+        return cached
+    try:
+        workdir = _safe_montage_workdir(job_id)
+        state_path = workdir / "job_state.json"
+        if state_path.is_symlink() or not state_path.is_file():
+            return None
+        job = json.loads(state_path.read_text(encoding="utf-8"))
+        if (not isinstance(job, dict) or str(job.get("id") or "") != job_id
+                or job.get("kind") != "montage"):
+            return None
+        jobs[job_id] = job
+        return job
+    except (OSError, ValueError, TypeError, json.JSONDecodeError):
+        return None
+
+
 # --------------------------------------------------------------------------
 # Mirrored render variant (task spec section 9).
 #
@@ -2992,6 +3014,9 @@ def _initialize_publish_attempt(job: dict, targets: list[dict], preparing_ids: O
         target_id = str(target.get("id") or target.get("kind") or "")
         if not target_id:
             continue
+        # This marker is attempt-scoped so an old, completed attempt cannot
+        # make a new pre-send connectivity failure look ambiguous.
+        job["publish_started"].pop(target_id, None)
         job["publish_unknown"].pop(target_id, None)
         job["publish_errors"].pop(target_id, None)
         preparing = target_id in preparing_ids
@@ -4129,10 +4154,31 @@ def _publication_queue_terminal_status(job: dict, targets: list) -> tuple[str, s
     return "failed", detail or "Не все цели публикации завершились успешно"
 
 
+def _is_transient_network_failure(error: object) -> bool:
+    current = error
+    while current is not None:
+        name = type(current).__name__.lower()
+        if any(token in name for token in ("connectionerror", "timeouterror", "connecttimeout", "readtimeout", "networkerror")):
+            return True
+        errno = getattr(current, "errno", None)
+        if errno in {50, 51, 53, 54, 60, 61, 65, 100, 101, 110, 111, 113}:
+            return True
+        message = str(current).lower()
+        if any(token in message for token in (
+            "connection refused", "connection reset", "connection aborted",
+            "connection error", "connect timeout", "read timeout", "timed out",
+            "network is unreachable", "network unreachable", "host is down",
+            "no internet", "temporary failure in name resolution", "name or service not known",
+        )):
+            return True
+        current = getattr(current, "__cause__", None) or getattr(current, "__context__", None)
+    return False
+
+
 async def _run_publication_queue_item(queue_item: dict) -> None:
     queue_id = str(queue_item["id"])
     job_id = str(queue_item["job_id"])
-    job = jobs.get(job_id)
+    job = _load_saved_montage_job(job_id) or jobs.get(job_id)
     if job is None or job.get("kind") != "montage" or not job.get("result"):
         await asyncio.to_thread(
             publication_queue.set_status, queue_id, "failed",
@@ -4142,6 +4188,7 @@ async def _run_publication_queue_item(queue_item: dict) -> None:
 
     publish_lock = _publish_lock(job_id)
     lock_acquired = False
+    targets = []
     try:
         targets, cover_path = _publication_targets_for_queue_item(queue_item, job)
         await publish_lock.acquire()
@@ -4186,6 +4233,17 @@ async def _run_publication_queue_item(queue_item: dict) -> None:
         await publish_task
         lock_acquired = False  # _prepare_then_publish/process_publish releases it.
         status, error = _publication_queue_terminal_status(job, targets)
+        if status == "failed" and _is_transient_network_failure(error):
+            target_ids = [str(target.get("id") or "") for target in targets]
+            if any((job.get("publish_started") or {}).get(target_id) for target_id in target_ids):
+                await asyncio.to_thread(
+                    publication_queue.set_status, queue_id, "unknown",
+                    "Связь прервалась после начала отправки. Проверьте площадку вручную; автоматического повтора не будет.",
+                )
+            else:
+                await asyncio.to_thread(publication_queue.retry_before_publish, queue_id)
+                _wake_publication_queue()
+            return
         await asyncio.to_thread(
             publication_queue.set_progress, queue_id, job.get("publish_progress") or {}
         )
@@ -4198,10 +4256,24 @@ async def _run_publication_queue_item(queue_item: dict) -> None:
         raise
     except Exception as exc:
         cancelled = job.get("stage") == "cancelled" or bool(job.get("cancel_requested"))
-        await asyncio.to_thread(
-            publication_queue.set_status, queue_id,
-            "cancelled" if cancelled else "failed", str(exc),
+        started = any(
+            (job.get("publish_started") or {}).get(str(target.get("id") or ""))
+            for target in targets
         )
+        if not cancelled and _is_transient_network_failure(exc):
+            if started:
+                await asyncio.to_thread(
+                    publication_queue.set_status, queue_id, "unknown",
+                    "Связь прервалась после начала отправки. Проверьте площадку вручную; автоматического повтора не будет.",
+                )
+            else:
+                await asyncio.to_thread(publication_queue.retry_before_publish, queue_id)
+                _wake_publication_queue()
+        else:
+            await asyncio.to_thread(
+                publication_queue.set_status, queue_id,
+                "cancelled" if cancelled else "failed", str(exc),
+            )
     finally:
         if lock_acquired and publish_lock.locked():
             publish_lock.release()
@@ -4398,9 +4470,25 @@ async def _run_elementary_generation(job_id: str) -> None:
     directory = _elementary_job_dir(job_id)
     cancel_event = ELEMENTARY_CANCEL_EVENTS[job_id]
     try:
-        state.update(status="generating", progress=0, current_index=0, error="")
+        completed = {
+            int(image["index"])
+            for image in state.get("images") or []
+            if isinstance(image, dict) and str(image.get("index", "")).isdigit()
+            and (_elementary_job_dir(job_id) / Path(str(image.get("filename") or "")).name).is_file()
+        }
+        state.update(
+            status="generating",
+            progress=round(len(completed) * 100 / elementary_tools.VARIANT_COUNT),
+            error="",
+        )
+        state["detail"] = (
+            f"Продолжаем: готово вариантов {len(completed)} из {elementary_tools.VARIANT_COUNT}"
+            if completed else "Начинаем генерацию"
+        )
         _save_elementary_job(job_id)
         for index in range(elementary_tools.VARIANT_COUNT):
+            if index in completed:
+                continue
             if cancel_event.is_set():
                 raise opencode_client.AgentCancelledError("Генерация остановлена пользователем")
             ordinal = index + 1
@@ -4413,25 +4501,35 @@ async def _run_elementary_generation(job_id: str) -> None:
                 progress=round(index * 100 / elementary_tools.VARIANT_COUNT),
             )
             _save_elementary_job(job_id)
-            await asyncio.to_thread(
-                elementary_tools.write_brief,
-                brief_path,
-                exact_text=state["exact_text"],
-                visual_direction=state["exact_text"],
-                reference_path=(directory / state["reference_filename"])
-                if state.get("reference_filename") else None,
-                output_path=raw_path,
-                index=index,
-                style_seed=job_id,
-            )
-            await asyncio.to_thread(
-                elementary_tools.run_imagegen,
-                brief_path=brief_path,
-                output_path=raw_path,
-                reference_path=(directory / state["reference_filename"])
-                if state.get("reference_filename") else None,
-                cancel_event=cancel_event,
-            )
+            raw_is_valid = False
+            if raw_path.is_file():
+                try:
+                    from PIL import Image
+                    with Image.open(raw_path) as raw_image:
+                        raw_image.verify()
+                    raw_is_valid = True
+                except (OSError, ValueError):
+                    raw_path.unlink(missing_ok=True)
+            if not raw_is_valid:
+                await asyncio.to_thread(
+                    elementary_tools.write_brief,
+                    brief_path,
+                    exact_text=state["exact_text"],
+                    visual_direction=state["exact_text"],
+                    reference_path=(directory / state["reference_filename"])
+                    if state.get("reference_filename") else None,
+                    output_path=raw_path,
+                    index=index,
+                    style_seed=job_id,
+                )
+                await asyncio.to_thread(
+                    elementary_tools.run_imagegen,
+                    brief_path=brief_path,
+                    output_path=raw_path,
+                    reference_path=(directory / state["reference_filename"])
+                    if state.get("reference_filename") else None,
+                    cancel_event=cancel_event,
+                )
             await asyncio.to_thread(
                 elementary_tools.overlay_exact_text,
                 raw_path,
@@ -4443,10 +4541,12 @@ async def _run_elementary_generation(job_id: str) -> None:
             )
             raw_path.unlink(missing_ok=True)
             brief_path.unlink(missing_ok=True)
-            state["images"].append({"index": index, "filename": image_path.name})
+            if not any(int(image.get("index", -1)) == index for image in state.get("images", [])):
+                state.setdefault("images", []).append({"index": index, "filename": image_path.name})
+            completed.add(index)
             state.update(
-                progress=round(ordinal * 100 / elementary_tools.VARIANT_COUNT),
-                detail=f"Готово вариантов: {ordinal} из {elementary_tools.VARIANT_COUNT}",
+                progress=round(len(completed) * 100 / elementary_tools.VARIANT_COUNT),
+                detail=f"Готово вариантов: {len(completed)} из {elementary_tools.VARIANT_COUNT}",
             )
             _save_elementary_job(job_id)
         if cancel_event.is_set():
@@ -4571,6 +4671,39 @@ async def get_elementary_job(job_id: str, request: Request):
     state = _current_elementary_job(job_id)
     if state is None:
         raise HTTPException(404, "Задание «Элементарные» не найдено")
+    return _elementary_public_state(state)
+
+
+@app.post("/api/elementary/{job_id}/resume", status_code=202)
+async def resume_elementary_generation(job_id: str, request: Request):
+    _require_loopback_development_queue(request)
+    async with ELEMENTARY_JOB_LOCK:
+        state = _current_elementary_job(job_id)
+        if state is None:
+            raise HTTPException(404, "Задание «Элементарные» не найдено")
+        if state.get("status") not in {"partial", "error", "cancelled"}:
+            raise HTTPException(409, "Продолжить можно только остановленную или незавершённую генерацию")
+        if len(state.get("images") or []) >= elementary_tools.VARIANT_COUNT:
+            raise HTTPException(409, "Все варианты уже готовы")
+        lock_fd = _acquire_elementary_generation_lock()
+        if lock_fd is None or _has_active_elementary_job():
+            if lock_fd is not None:
+                _release_elementary_generation_lock(lock_fd)
+            raise HTTPException(409, "Дождитесь завершения текущей генерации")
+        state.update(status="queued", error="", detail="Подготавливаем продолжение")
+        ELEMENTARY_JOBS[job_id] = state
+        ELEMENTARY_CANCEL_EVENTS[job_id] = threading.Event()
+        try:
+            _save_elementary_job(job_id)
+            task = asyncio.create_task(_run_elementary_generation(job_id))
+            ELEMENTARY_GENERATION_LOCK_FDS[job_id] = lock_fd
+            ELEMENTARY_TASKS[job_id] = task
+        except Exception:
+            ELEMENTARY_CANCEL_EVENTS.pop(job_id, None)
+            _release_elementary_generation_lock(lock_fd)
+            state.update(status="partial", detail="Не удалось запустить продолжение")
+            _save_elementary_job(job_id)
+            raise
     return _elementary_public_state(state)
 
 
@@ -5607,9 +5740,14 @@ class PublicationQueueNowInput(BaseModel):
     confirm_unknown: bool = False
 
 
+class PublicationQueueResolveInput(BaseModel):
+    resolution: str
+
+
 def _publication_queue_item_view(item: dict) -> dict:
     result = dict(item)
-    job = jobs.get(str(item.get("job_id") or ""))
+    job_id = str(item.get("job_id") or "")
+    job = _load_saved_montage_job(job_id) or jobs.get(job_id)
     platform_labels = {"instagram": "Instagram", "youtube": "YouTube"}
     result["platform_label"] = platform_labels.get(item.get("platform"), item.get("platform"))
     result["target_labels"] = [
@@ -5694,7 +5832,8 @@ async def publish_queue_item_now(queue_id: str, payload: PublicationQueueNowInpu
         item = await asyncio.to_thread(publication_queue.get_item, queue_id)
         if item is None:
             raise HTTPException(404, "Запись очереди не найдена")
-        job = jobs.get(str(item.get("job_id") or "")) or {}
+        job_id = str(item.get("job_id") or "")
+        job = _load_saved_montage_job(job_id) or jobs.get(job_id) or {}
         target_status = job.get("publish_status") or {}
         target_unknown = job.get("publish_unknown") or {}
         unknown_targets = [
@@ -5720,6 +5859,50 @@ async def publish_queue_item_now(queue_id: str, payload: PublicationQueueNowInpu
         raise HTTPException(503, "Не удалось запустить публикацию сейчас") from exc
     if updated is None:
         raise HTTPException(404, "Запись очереди не найдена")
+    _wake_publication_queue()
+    return {"item": _publication_queue_item_view(updated)}
+
+
+@app.post("/api/publication-queue/{queue_id}/requeue")
+async def requeue_failed_publication(queue_id: str):
+    try:
+        updated = await asyncio.to_thread(publication_queue.requeue_failed_item, queue_id)
+    except ValueError as exc:
+        raise HTTPException(409, str(exc)) from exc
+    except (sqlite3.Error, OSError) as exc:
+        raise HTTPException(503, "Не удалось вернуть публикацию в очередь") from exc
+    if updated is None:
+        raise HTTPException(404, "Запись очереди не найдена")
+    _wake_publication_queue()
+    return {"item": _publication_queue_item_view(updated)}
+
+
+@app.post("/api/publication-queue/{queue_id}/resolve")
+async def resolve_unknown_publication(
+    queue_id: str, payload: PublicationQueueResolveInput
+):
+    try:
+        updated = await asyncio.to_thread(
+            publication_queue.resolve_unknown_item, queue_id, payload.resolution
+        )
+    except ValueError as exc:
+        raise HTTPException(409, str(exc)) from exc
+    except (sqlite3.Error, OSError) as exc:
+        raise HTTPException(503, "Не удалось обновить результат публикации") from exc
+    if updated is None:
+        raise HTTPException(404, "Запись очереди не найдена")
+    if payload.resolution == "published":
+        job_id = str(updated.get("job_id") or "")
+        job = _load_saved_montage_job(job_id) or jobs.get(job_id)
+        if job is not None:
+            for target_id in updated.get("target_ids") or []:
+                job.setdefault("publish_status", {})[target_id] = "published"
+                job.setdefault("publish_unknown", {}).pop(target_id, None)
+                job.setdefault("publish_errors", {}).pop(target_id, None)
+                progress = job.setdefault("publish_progress", {}).get(target_id)
+                if isinstance(progress, dict):
+                    progress.update(status="done", progress=100, detail="Отмечено опубликованной после проверки")
+            _save_montage_job(job_id)
     _wake_publication_queue()
     return {"item": _publication_queue_item_view(updated)}
 

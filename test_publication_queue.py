@@ -115,6 +115,82 @@ class PublicationQueueStoreTests(unittest.TestCase):
         settings = {row["platform"]: row for row in publication_queue.get_settings()}
         self.assertEqual(settings["instagram"]["last_attempt_at"], publication_queue.iso_utc(now + timedelta(minutes=2)))
 
+    def test_requeue_failed_item_uses_normal_platform_cadence(self):
+        now = fixed_time()
+        failed = self.enqueue("failed-requeue", "instagram", now)
+        publication_queue.record_attempt(failed["id"], now=now)
+        publication_queue.set_status(failed["id"], "failed", "Temporary failure")
+
+        queued = publication_queue.requeue_failed_item(failed["id"], now=now + timedelta(minutes=30))
+
+        self.assertEqual(queued["status"], "queued")
+        self.assertFalse(queued["force_now"])
+        self.assertEqual(queued["error"], "")
+        self.assertIsNone(queued["finished_at"])
+        self.assertEqual(queued["scheduled_at"], publication_queue.iso_utc(now + timedelta(hours=5)))
+
+    def test_unknown_publication_cannot_be_requeued_without_explicit_review(self):
+        unknown = self.enqueue("unknown-requeue", "instagram", fixed_time())
+        publication_queue.set_status(unknown["id"], "unknown", "Check social platform")
+
+        with self.assertRaisesRegex(ValueError, "Результат публикации неизвестен"):
+            publication_queue.requeue_failed_item(unknown["id"], now=fixed_time())
+        self.assertEqual(publication_queue.get_item(unknown["id"])["status"], "unknown")
+
+    def test_pre_publish_network_retry_is_queued_due_now(self):
+        now = fixed_time()
+        item = self.enqueue("retry-network", "instagram", now)
+        claimed = publication_queue.claim_next_due(now=now)
+
+        retried = publication_queue.retry_before_publish(item["id"], now=now + timedelta(hours=2))
+
+        self.assertEqual(claimed["id"], item["id"])
+        self.assertEqual(retried["status"], "queued")
+        self.assertEqual(retried["scheduled_at"], publication_queue.iso_utc(now + timedelta(hours=2)))
+        self.assertFalse(retried["force_now"])
+        self.assertEqual(publication_queue.claim_next_due(now=now + timedelta(hours=2))["id"], item["id"])
+
+    def test_unknown_can_be_marked_published_without_requeue(self):
+        now = fixed_time()
+        unknown = self.enqueue("unknown-published", "instagram", now)
+        publication_queue.set_status(unknown["id"], "unknown", "Check platform")
+
+        resolved = publication_queue.resolve_unknown_item(
+            unknown["id"], "published", now=now + timedelta(minutes=10)
+        )
+
+        self.assertEqual(resolved["status"], "published")
+        self.assertEqual(resolved["finished_at"], publication_queue.iso_utc(now + timedelta(minutes=10)))
+        self.assertIsNone(publication_queue.claim_next_due(now=now + timedelta(days=1)))
+
+    def test_unknown_can_return_to_normal_schedule_without_force_now(self):
+        now = fixed_time()
+        unknown = self.enqueue("unknown-queued", "instagram", now)
+        following = self.enqueue("following", "instagram", now + timedelta(minutes=1))
+        publication_queue.set_status(unknown["id"], "unknown", "Check platform")
+
+        resolved = publication_queue.resolve_unknown_item(
+            unknown["id"], "queued", now=now + timedelta(minutes=20)
+        )
+
+        self.assertEqual(resolved["status"], "queued")
+        self.assertFalse(resolved["force_now"])
+        self.assertEqual(resolved["scheduled_at"], publication_queue.iso_utc(now + timedelta(hours=5, minutes=1)))
+        self.assertEqual(publication_queue.get_item(following["id"])["scheduled_at"],
+                         publication_queue.iso_utc(now + timedelta(minutes=1)))
+        claimed = publication_queue.claim_next_due(now=now + timedelta(minutes=19))
+        self.assertEqual(claimed["id"], following["id"])
+        self.assertEqual(publication_queue.get_item(resolved["id"])["status"], "queued")
+
+    def test_unknown_item_can_be_deleted(self):
+        unknown = self.enqueue("unknown-delete", "instagram", fixed_time())
+        publication_queue.set_status(unknown["id"], "unknown", "Check platform")
+
+        deleted = publication_queue.cancel_queued_item(unknown["id"], now=fixed_time())
+
+        self.assertEqual(deleted["status"], "cancelled")
+        self.assertIsNone(publication_queue.get_item(unknown["id"]))
+
     def test_paused_queue_only_claims_explicit_publish_now_items(self):
         now = fixed_time()
         scheduled = self.enqueue("scheduled", "instagram", now)
@@ -387,6 +463,65 @@ class PublicationQueueApiTests(unittest.TestCase):
         self.assertEqual(allowed.status_code, 200)
         self.assertTrue(allowed.json()["item"]["force_now"])
 
+    def test_failed_item_can_be_returned_to_queue_without_immediate_publish(self):
+        queued = publication_queue.enqueue(
+            request_id="failed-requeue-api", job_id=self.job_id, platform="instagram",
+            target_ids=["instagram_trial"], display_title="Retry later", now=fixed_time(),
+        )
+        publication_queue.set_status(queued["id"], "failed", "Temporary failure")
+
+        response = self.request(
+            "POST", "/api/publication-queue/{}/requeue".format(queued["id"]),
+        )
+
+        self.assertEqual(response.status_code, 200)
+        self.assertEqual(response.json()["item"]["status"], "queued")
+        self.assertFalse(response.json()["item"]["force_now"])
+
+    def test_unknown_item_cannot_use_requeue_route(self):
+        queued = publication_queue.enqueue(
+            request_id="unknown-requeue-api", job_id=self.job_id, platform="instagram",
+            target_ids=["instagram_trial"], display_title="Unknown result", now=fixed_time(),
+        )
+        publication_queue.set_status(queued["id"], "unknown", "Manual check required")
+
+        response = self.request(
+            "POST", "/api/publication-queue/{}/requeue".format(queued["id"]),
+        )
+
+        self.assertEqual(response.status_code, 409)
+        self.assertEqual(publication_queue.get_item(queued["id"])["status"], "unknown")
+
+    def test_unknown_resolution_api_marks_published_or_requeues(self):
+        for request_id, resolution, expected in (
+            ("resolve-published", "published", "published"),
+            ("resolve-queued", "queued", "queued"),
+        ):
+            queued = publication_queue.enqueue(
+                request_id=request_id, job_id=self.job_id, platform="instagram",
+                target_ids=["instagram_trial"], display_title=request_id, now=fixed_time(),
+            )
+            publication_queue.set_status(queued["id"], "unknown", "Manual check required")
+            response = self.request(
+                "POST", "/api/publication-queue/{}/resolve".format(queued["id"]),
+                json_body={"resolution": resolution},
+            )
+            self.assertEqual(response.status_code, 200)
+            self.assertEqual(response.json()["item"]["status"], expected)
+            self.assertFalse(response.json()["item"]["force_now"])
+
+    def test_cancel_route_deletes_unknown_item(self):
+        queued = publication_queue.enqueue(
+            request_id="cancel-unknown", job_id=self.job_id, platform="instagram",
+            target_ids=["instagram_trial"], display_title="Unknown result", now=fixed_time(),
+        )
+        publication_queue.set_status(queued["id"], "unknown", "Manual check required")
+
+        response = self.request("DELETE", "/api/publication-queue/{}".format(queued["id"]))
+
+        self.assertEqual(response.status_code, 200)
+        self.assertIsNone(publication_queue.get_item(queued["id"]))
+
     def test_cancel_route_only_cancels_waiting_item(self):
         queued = publication_queue.enqueue(
             request_id="cancel-request", job_id=self.job_id, platform="instagram",
@@ -469,6 +604,64 @@ class PublicationQueueWorkerTests(unittest.TestCase):
         final = publication_queue.get_item(queued["id"])
         self.assertEqual(final["status"], "published")
         self.assertEqual(final["progress"]["youtube"]["detail"], "Mocked")
+
+    def test_queue_worker_reloads_job_state_missing_from_process_memory(self):
+        disk_job_id = "a" * 32
+        disk_workdir = Path(self.tempdir.name) / disk_job_id
+        disk_workdir.mkdir()
+        state = {
+            "id": disk_job_id, "kind": "montage", "status": "done", "stage": "done",
+            "result": {"result_video": str(disk_workdir / "final.mp4")},
+            "original_name": "Recovered video.mp4", "publish": {}, "publish_status": {},
+            "publish_started": {}, "publish_unknown": {}, "publish_errors": {},
+            "publish_progress": {}, "covers": [],
+        }
+        (disk_workdir / "job_state.json").write_text(json.dumps(state), encoding="utf-8")
+        old_disk_job = app_module.jobs.pop(disk_job_id, None)
+        work_root_patch = mock.patch.object(app_module, "MONTAGE_WORK", Path(self.tempdir.name))
+        work_root_patch.start()
+        queued = publication_queue.enqueue(
+            request_id="recovered-worker", job_id=disk_job_id, platform="youtube",
+            target_ids=["youtube"], display_title="Recovered video", youtube_title="Recovered video",
+            now=fixed_time(),
+        )
+
+        async def fake_prepare_then_publish(job_id, targets, publish_lock, **kwargs):
+            self.assertEqual(job_id, disk_job_id)
+            self.assertEqual(app_module.jobs[job_id]["original_name"], "Recovered video.mp4")
+            app_module.jobs[job_id]["publish_status"] = {target["id"]: "published" for target in targets}
+            publish_lock.release()
+
+        try:
+            with mock.patch.object(app_module, "_publish_readiness", return_value=({}, [])), \
+                 mock.patch.object(app_module, "_save_montage_job", lambda *a, **k: None), \
+                 mock.patch.object(app_module, "_prepare_then_publish", side_effect=fake_prepare_then_publish):
+                asyncio.run(app_module._run_publication_queue_item(queued))
+            self.assertEqual(publication_queue.get_item(queued["id"])["status"], "published")
+        finally:
+            work_root_patch.stop()
+            app_module.jobs.pop(disk_job_id, None)
+            if old_disk_job is not None:
+                app_module.jobs[disk_job_id] = old_disk_job
+
+    def test_saved_state_reload_does_not_replace_live_preparation_state(self):
+        workdir = Path(self.tempdir.name) / self.job_id
+        workdir.mkdir()
+        (workdir / "job_state.json").write_text(json.dumps({
+            "id": self.job_id, "kind": "montage", "result": self.job["result"],
+            "publish_prep": {}, "prepare_status": "running",
+        }), encoding="utf-8")
+        self.job["publish_prep"] = {"instagram": {"ready": True, "path": "fresh.mp4"}}
+        self.job["prepare_status"] = "done"
+        work_root_patch = mock.patch.object(app_module, "MONTAGE_WORK", Path(self.tempdir.name))
+        work_root_patch.start()
+        try:
+            loaded = app_module._load_saved_montage_job(self.job_id)
+            self.assertIs(loaded, self.job)
+            self.assertEqual(loaded["prepare_status"], "done")
+            self.assertTrue(loaded["publish_prep"]["instagram"]["ready"])
+        finally:
+            work_root_patch.stop()
 
 
 class PublicationQueueWorkerStartupTests(unittest.TestCase):

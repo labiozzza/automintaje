@@ -408,6 +408,53 @@ class ElementaryApiTests(unittest.TestCase):
             image_response = asyncio.run(app_module.get_elementary_image(job_id, 8, self.request()))
             self.assertEqual(Path(image_response.path), job_dir / "image_09.jpg")
 
+    def test_resume_keeps_finished_cards_and_reuses_saved_background(self):
+        job_id = "e" * 32
+        job_dir = self.elementary_root / job_id
+        job_dir.mkdir()
+        existing = job_dir / "image_01.jpg"
+        Image.new("RGB", (32, 48), "green").save(existing)
+        original_bytes = existing.read_bytes()
+        Image.new("RGB", (32, 48), "navy").save(job_dir / "raw_02.png")
+        state = {
+            "id": job_id, "status": "partial", "progress": 50,
+            "current_index": 2, "detail": "Stopped", "error": "old layout error",
+            "exact_text": "Exact copy", "caption": "Caption", "youtube_title": "",
+            "reference_filename": "", "images": [{"index": 0, "filename": existing.name}],
+            "created_at": "2026-11-09T10:00:00",
+        }
+        calls = []
+        with (
+            mock.patch.object(app_module, "ELEMENTARY_ROOT", self.elementary_root),
+            mock.patch.object(app_module, "ELEMENTARY_JOBS", {job_id: state}),
+            mock.patch.object(app_module, "ELEMENTARY_TASKS", {}),
+            mock.patch.object(app_module, "ELEMENTARY_CANCEL_EVENTS", {}),
+            mock.patch.object(app_module, "ELEMENTARY_GENERATION_LOCK_FDS", {}),
+            mock.patch.object(app_module.elementary_tools, "VARIANT_COUNT", 2),
+        ):
+            def fake_overlay(_source, _text, output, **kwargs):
+                calls.append(kwargs["variant_index"])
+                Image.new("RGB", (32, 48), "white").save(output)
+                return output
+
+            async def send_and_wait():
+                response = await app_module.resume_elementary_generation(job_id, self.request())
+                await app_module.ELEMENTARY_TASKS[job_id]
+                return response, app_module.ELEMENTARY_JOBS[job_id]
+
+            with (
+                mock.patch.object(app_module.elementary_tools, "run_imagegen") as imagegen,
+                mock.patch.object(app_module.elementary_tools, "overlay_exact_text", side_effect=fake_overlay),
+            ):
+                queued, finished = asyncio.run(send_and_wait())
+
+        self.assertEqual(queued["id"], job_id)
+        self.assertEqual(finished["status"], "done")
+        self.assertEqual(calls, [1])
+        imagegen.assert_not_called()
+        self.assertEqual(existing.read_bytes(), original_bytes)
+        self.assertEqual({item["index"] for item in finished["images"]}, {0, 1})
+
     def test_recovery_preserves_job_while_another_process_holds_generation_lock(self):
         job_id = "d" * 32
         job_dir = self.elementary_root / job_id
