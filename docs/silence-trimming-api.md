@@ -44,7 +44,7 @@ The project id is resolved through the server-side project registry. Client-supp
   "max_peak_dbfs": -2.41,
   "audio_duration_ms": 12000,
   "envelope_dbfs_x100": [-2210, -1987, -12000],
-  "expires_at_ms": 1790000000000
+  "expires_at_ms": 1.79e12
 }
 ```
 

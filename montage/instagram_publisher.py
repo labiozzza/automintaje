@@ -33,6 +33,8 @@ class InstagramPublisher:
         ffmpeg: str,
         log_path: Path,
         on_log: Callable[[str], None],
+        *,
+        require_auth: bool = True,
     ) -> None:
         self.instaposter_dir = instaposter_dir.resolve()
         self.ffmpeg = ffmpeg
@@ -41,10 +43,11 @@ class InstagramPublisher:
         self.main = self._load_module("autovideo_instaposter_main", self.instaposter_dir / "publish_reel_github.py")
         self.trial = self._load_module("autovideo_instaposter_trial", self.instaposter_dir / "publish_trial_reel_github.py")
         self._tokens = [str(getattr(self.main, "ACCESS_TOKEN", "")), str(getattr(self.trial, "ACCESS_TOKEN", ""))]
-        if not all(token.strip() for token in self._tokens):
-            raise RuntimeError("Instagram access token is not configured in instaposter")
-        if not hmac.compare_digest(self._tokens[0], self._tokens[1]):
-            raise RuntimeError("Instagram access tokens in instaposter scripts do not match")
+        if require_auth:
+            if not all(token.strip() for token in self._tokens):
+                raise RuntimeError("Instagram access token is not configured in instaposter")
+            if not hmac.compare_digest(self._tokens[0], self._tokens[1]):
+                raise RuntimeError("Instagram access tokens in instaposter scripts do not match")
         for name in (
             "IG_USER_ID",
             "GITHUB_REPO_DIR",

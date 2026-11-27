@@ -129,7 +129,7 @@ class DevelopmentQueueApiTests(unittest.TestCase):
 
     def test_api_rejects_non_loopback_clients_before_creating_database(self):
         response = self.request(
-            "POST", "/api/development-queue", {"text": "remote"}, client_host="192.0.2.10"
+            "POST", "/api/development-queue", {"text": "remote"}, client_host="10.0.0.2"
         )
 
         self.assertEqual(response.status_code, 403)

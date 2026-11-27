@@ -1425,16 +1425,16 @@ input[type="file"]::file-selector-button:hover { border-color:var(--accent); }
               <summary>Настройки тишины</summary>
               <div class="silence-settings-grid" style="margin-top:10px">
                 <label class="setting-group">Порог, dBFS
-                  <input type="number" id="silenceThreshold" min="-120" max="0" step="1" value="-50">
+                  <input type="number" id="silenceThreshold" min="-120" max="0" step="1" value="-55">
                 </label>
                 <label class="setting-group">Минимальная пауза, мс
-                  <input type="number" id="silenceMinMs" min="10" max="7200000" step="10" value="700">
+                  <input type="number" id="silenceMinMs" min="10" max="7200000" step="10" value="900">
                 </label>
                 <label class="setting-group">Оставить до паузы, мс
-                  <input type="number" id="silencePreMs" min="0" max="30000" step="10" value="300">
+                  <input type="number" id="silencePreMs" min="0" max="30000" step="10" value="450">
                 </label>
                 <label class="setting-group">Оставить после паузы, мс
-                  <input type="number" id="silencePostMs" min="0" max="30000" step="10" value="300">
+                  <input type="number" id="silencePostMs" min="0" max="30000" step="10" value="450">
                 </label>
               </div>
             </details>
@@ -1478,17 +1478,6 @@ input[type="file"]::file-selector-button:hover { border-color:var(--accent); }
           <div class="keybar" id="projectPreviewKeybar">
             <div id="projectPreviewMarkers"></div>
             <div id="projectPreviewPlayhead" class="keybar-playhead"></div>
-          </div>
-          <div id="aiPhotoModule" style="border:1px solid var(--border);border-radius:10px;padding:12px;margin:10px 0;display:grid;gap:8px">
-            <strong>AI фото-вставки</strong>
-            <div style="font-size:12px;color:var(--text2)">Загрузите фотографии — модель выберет подходящие по смыслу, расставит по времени и рассчитает обычную и отражённую композиции. Все вставки появятся на стандартном таймлайне.</div>
-            <div style="display:flex;gap:8px;flex-wrap:wrap">
-              <input id="aiPhotoUpload" type="file" accept="image/png,image/jpeg,image/webp" multiple onchange="addAiPhotoFiles(this.files)" style="max-width:250px">
-              <button type="button" class="btn btn-small" onclick="clearAiPhotoFiles()">Очистить список</button>
-              <button type="button" id="aiPhotoGenerateBtn" class="btn btn-small" onclick="runAiPhotoDirector()">Расставить фото с ИИ</button>
-            </div>
-            <div id="aiPhotoList" style="font-size:11px;color:var(--text2);word-break:break-word"></div>
-            <div id="aiPhotoStatus" role="status" style="font-size:12px;color:var(--text2)">Модель: выбранная в настройках ИИ, по умолчанию GPT-6 Luna</div>
           </div>
           <div class="overlay-track" id="overlayTrack">
             <div id="aiPhotoModule" style="border:1px solid var(--border);border-radius:10px;padding:12px;margin:10px 0;display:grid;gap:8px">
@@ -1682,7 +1671,7 @@ input[type="file"]::file-selector-button:hover { border-color:var(--accent); }
         <div class="toggle-row">
           <div>
             <div class="toggle-label">Предложить обложку</div>
-            <div class="toggle-desc">BigPickle придумает 4 заголовка, изображения соберутся локально; ручной заголовок добавит пятый вариант</div>
+            <div class="toggle-desc">GPT-6 Luna придумает 4 заголовка, изображения соберутся локально; ручной заголовок добавит пятый вариант</div>
             <input id="montageAutoCoverTitle" maxlength="100" placeholder="Свой заголовок для пятой обложки (необязательно)" style="margin-top:8px">
           </div>
           <label class="toggle">
@@ -1692,8 +1681,8 @@ input[type="file"]::file-selector-button:hover { border-color:var(--accent); }
         </div>
         <div class="toggle-row">
           <div>
-            <div class="toggle-label">Умная подсветка (BigPickle)</div>
-            <div class="toggle-desc" id="montageBigpickleDesc">AI-подсветка слов и тайминг/сила автозума; нужен интернет</div>
+            <div class="toggle-label">Умная подсветка ИИ</div>
+            <div class="toggle-desc" id="montageBigpickleDesc">AI-подсветка слов и тайминг/сила автозума; используется выбранная модель</div>
           </div>
           <label class="toggle">
             <input type="checkbox" id="montageBigpickle" checked>
@@ -1703,10 +1692,10 @@ input[type="file"]::file-selector-button:hover { border-color:var(--accent); }
         <div class="toggle-row">
           <div>
             <div class="toggle-label">Модель ИИ</div>
-            <div class="toggle-desc" id="montageAiModelDesc">Для тайминга/силы автозума, подсветки слов и заголовков обложек</div>
+            <div class="toggle-desc" id="montageAiModelDesc">Для тайминга/силы автозума, подсветки слов и заголовков обложек. По умолчанию GPT-6 Luna.</div>
           </div>
-          <select id="montageAiModel" style="max-width:230px" onchange="updateAiModelHint()">
-            <option value="">BigPickle (по умолчанию)</option>
+          <select id="montageAiModel" style="max-width:280px" onchange="this.dataset.userSelected='1';updateAiModelHint()">
+            <option value="openrouter/openai/gpt-6-luna">openrouter/openai/gpt-6-luna (GPT-6 Luna, по умолчанию)</option>
           </select>
         </div>
         <div class="toggle-row">
@@ -2895,7 +2884,7 @@ function resetSilenceEditor(hide = false) {
   if (status) silenceSetStatus('Анализ не запускался.', 'idle');
   const enabled = document.getElementById('silenceTrimEnabled');
   if (enabled) enabled.checked = false;
-  const defaults = {silenceThreshold:'-50', silenceMinMs:'700', silencePreMs:'300', silencePostMs:'300'};
+  const defaults = {silenceThreshold:'-55', silenceMinMs:'900', silencePreMs:'450', silencePostMs:'450'};
   Object.entries(defaults).forEach(([id, value]) => {
     const input = document.getElementById(id);
     if (input) input.value = value;
@@ -5093,7 +5082,7 @@ async function refreshAiModels() {
       const res = await fetch('/api/ai/models', {cache: 'no-store'});
       const data = await res.json();
       if (data.available && Array.isArray(data.models)) {
-        const def = data.default || 'opencode/big-pickle';
+        const def = data.default || 'openrouter/openai/gpt-6-luna';
         for (const m of data.models) {
           if ([...sel.options].some(o => o.value === m)) continue;
           const opt = document.createElement('option');
@@ -5101,13 +5090,16 @@ async function refreshAiModels() {
           opt.textContent = m === def ? m + ' (по умолчанию)' : m;
           sel.appendChild(opt);
         }
+        if (!sel.dataset.userSelected && [...sel.options].some(option => option.value === def)) {
+          sel.value = def;
+        }
         sel.dataset.loaded = '1';
       } else {
-        setAiModelHint('Список моделей opencode недоступен, будет использован BigPickle');
+        setAiModelHint('Список моделей opencode недоступен, по умолчанию GPT-6 Luna');
       }
     }
   } catch (e) {
-    setAiModelHint('Список моделей opencode недоступен, будет использован BigPickle');
+    setAiModelHint('Список моделей opencode недоступен, по умолчанию GPT-6 Luna');
   }
   updateAiModelHint();
 }
@@ -5121,7 +5113,7 @@ function updateAiModelHint() {
   const sel = document.getElementById('montageAiModel');
   if (!sel) return;
   if (sel.options.length <= 1) return; // keep the unavailable hint
-  setAiModelHint(sel.value ? 'Используется: ' + sel.value : 'Для конфигов монтажа и заголовков обложек (BigPickle)');
+  setAiModelHint(sel.value ? 'Используется: ' + sel.value : 'Для конфигов монтажа и заголовков обложек (GPT-6 Luna)');
 }
 
 async function refreshMontageStatus() {

@@ -226,6 +226,29 @@ def retained_frame_segments(
     return segments
 
 
+def retained_timeline_segments(
+    effective: list[dict[str, Any]], fps: Fraction, total_frames: int
+) -> list[dict[str, float]]:
+    """Map retained source-frame spans onto a gapless output timeline."""
+    if fps <= 0:
+        raise ValueError("invalid frame rate")
+    spans = retained_frame_segments(effective, total_frames)
+    result: list[dict[str, float]] = []
+    output_start = Fraction(0, 1)
+    for source_start_frame, source_end_frame in spans:
+        source_start = Fraction(source_start_frame, 1) / fps
+        source_end = Fraction(source_end_frame, 1) / fps
+        span_duration = source_end - source_start
+        result.append({
+            "source_start": float(source_start),
+            "source_end": float(source_end),
+            "timeline_start": float(output_start),
+            "timeline_end": float(output_start + span_duration),
+        })
+        output_start += span_duration
+    return result
+
+
 def build_concat_filter(
     effective: list[dict[str, Any]],
     *,
@@ -243,12 +266,28 @@ def build_concat_filter(
     else:
         video_timing = "setpts=PTS-STARTPTS"
     filters = [f"[0:v:0]setpts=PTS-STARTPTS,{video_timing}[vnorm]"]
+    if len(segments) > 1:
+        video_sources = [f"vsrc{index}" for index in range(len(segments))]
+        filters.append(
+            f"[vnorm]split={len(segments)}"
+            + "".join(f"[{label}]" for label in video_sources)
+        )
+    else:
+        video_sources = ["vnorm"]
     if has_audio:
         offset = max(-10.0, min(10.0, float(audio_start_offset_seconds)))
         filters.append(
             f"[0:a:0]asetpts=PTS-STARTPTS+({offset:.9f})/TB,"
             "aresample=48000:async=1:first_pts=0[anorm]"
         )
+        if len(segments) > 1:
+            audio_sources = [f"asrc{index}" for index in range(len(segments))]
+            filters.append(
+                f"[anorm]asplit={len(segments)}"
+                + "".join(f"[{label}]" for label in audio_sources)
+            )
+        else:
+            audio_sources = ["anorm"]
     video_labels: list[str] = []
     audio_labels: list[str] = []
     for index, (start_frame, end_frame) in enumerate(segments):
@@ -258,7 +297,7 @@ def build_concat_filter(
             if normalize_cfr else "setpts=PTS-STARTPTS"
         )
         filters.append(
-            f"[vnorm]trim=start_frame={start_frame}:end_frame={end_frame},"
+            f"[{video_sources[index]}]trim=start_frame={start_frame}:end_frame={end_frame},"
             f"{segment_timing}[{video_label}]"
         )
         video_labels.append(f"[{video_label}]")
@@ -267,7 +306,7 @@ def build_concat_filter(
             end_sample = round_fraction(Fraction(end_frame * SAMPLE_RATE, 1) / fps)
             audio_label = f"a{index}"
             filters.append(
-                f"[anorm]atrim=start_sample={start_sample}:end_sample={end_sample},"
+                f"[{audio_sources[index]}]atrim=start_sample={start_sample}:end_sample={end_sample},"
                 f"asetpts=PTS-STARTPTS[{audio_label}raw]"
             )
             duration = max(0.0, (end_sample - start_sample) / float(SAMPLE_RATE))

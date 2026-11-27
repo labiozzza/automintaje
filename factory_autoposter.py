@@ -19,6 +19,7 @@ from itertools import product
 from pathlib import Path
 from typing import Any, Callable, Iterator
 from file_lock import lock_exclusive_nonblocking, unlock
+from process_utils import process_is_alive
 
 from montage import engine
 
@@ -590,9 +591,7 @@ def show_progress_window(state_dir: Path) -> int:
                     return
                 owner_pid = int(payload.get("owner_pid") or 0)
                 if status_value == "running" and owner_pid:
-                    try:
-                        os.kill(owner_pid, 0)
-                    except OSError:
+                    if not process_is_alive(owner_pid):
                         detail_var.set("Задача прервана. Возобновление на ближайшем запуске...")
                 if status_value in {"waiting", "error"}:
                     bar.pack_forget()

@@ -1,4 +1,21 @@
 {
   "$schema": "https://opencode.ai/config.json",
-  "instructions": ["AGENTS.md"]
+  "instructions": ["AGENTS.md"],
+  "providers": {
+    "openai": {
+      "models": {
+        "gpt-image-2": {
+          "name": "GPT Image 2",
+          "type": "image",
+          "package": "@opencode/ai/providers/openai/images",
+          "capabilities": {
+            "tools": false,
+            "input": ["text", "image/jpeg", "image/png", "image/webp"],
+            "output": ["image/png", "image/jpeg", "image/webp"],
+            "temperature": false
+          }
+        }
+      }
+    }
+  }
 }

@@ -104,6 +104,105 @@ def _segments(value: Any, srt_text: str, duration: float) -> list[dict[str, Any]
     return out
 
 
+def _timeline_spans(value: list[dict[str, Any]], source_duration: float) -> list[dict[str, float]]:
+    if not isinstance(value, list) or not value or len(value) > 10_001:
+        raise ValueError("Некорректная карта таймлайна после удаления пауз")
+    spans = []
+    source_cursor = 0.0
+    timeline_cursor = 0.0
+    for item in value:
+        if not isinstance(item, dict):
+            raise ValueError("Некорректная карта таймлайна после удаления пауз")
+        try:
+            source_start = float(item["source_start"])
+            source_end = float(item["source_end"])
+            timeline_start = float(item["timeline_start"])
+            timeline_end = float(item["timeline_end"])
+        except (KeyError, TypeError, ValueError) as exc:
+            raise ValueError("Некорректная карта таймлайна после удаления пауз") from exc
+        if not all(map(math.isfinite, (source_start, source_end, timeline_start, timeline_end))):
+            raise ValueError("Некорректная карта таймлайна после удаления пауз")
+        if (
+            source_start < source_cursor - 0.001
+            or source_start < 0
+            or source_end <= source_start
+            or source_end > source_duration + 0.1
+            or timeline_start < timeline_cursor - 0.001
+            or abs(timeline_start - timeline_cursor) > 0.05
+            or timeline_end <= timeline_start
+            or abs((timeline_end - timeline_start) - (source_end - source_start)) > 0.05
+        ):
+            raise ValueError("Некорректная карта таймлайна после удаления пауз")
+        spans.append({
+            "source_start": source_start,
+            "source_end": source_end,
+            "timeline_start": timeline_start,
+            "timeline_end": timeline_end,
+        })
+        source_cursor = source_end
+        timeline_cursor = timeline_end
+    return spans
+
+
+def _segments_on_timeline(
+    segments: list[dict[str, Any]], spans: list[dict[str, float]]
+) -> list[dict[str, Any]]:
+    mapped = []
+    for segment in segments:
+        for span in spans:
+            start = max(segment["start"], span["source_start"])
+            end = min(segment["end"], span["source_end"])
+            if end <= start:
+                continue
+            mapped.append({
+                "start": round(span["timeline_start"] + start - span["source_start"], 3),
+                "end": round(span["timeline_start"] + end - span["source_start"], 3),
+                "text": segment["text"],
+            })
+    mapped.sort(key=lambda item: (item["start"], item["end"]))
+    if len(mapped) > 180:
+        stride = math.ceil(len(mapped) / 180)
+        compacted = []
+        for position in range(0, len(mapped), stride):
+            chunk = mapped[position:position + stride]
+            compacted.append({
+                "start": chunk[0]["start"],
+                "end": chunk[-1]["end"],
+                "text": " ".join(item["text"] for item in chunk)[:180],
+            })
+        mapped = compacted
+    return mapped
+
+
+def _placements_to_source_timeline(
+    placements: list[dict[str, Any]], spans: list[dict[str, float]]
+) -> list[dict[str, Any]]:
+    mapped = []
+    for placement in placements:
+        for span in spans:
+            start = max(placement["start"], span["timeline_start"])
+            end = min(placement["end"], span["timeline_end"])
+            if end - start < 0.05:
+                continue
+            item = dict(placement)
+            item["start"] = round(span["source_start"] + start - span["timeline_start"], 3)
+            item["end"] = round(span["source_start"] + end - span["timeline_start"], 3)
+            transition = {
+                phase: dict(value)
+                for phase, value in placement["transition"].items()
+            }
+            if start > placement["start"] + 0.001:
+                transition["in"]["type"] = "none"
+            if end < placement["end"] - 0.001:
+                transition["out"]["type"] = "none"
+            item["transition"] = transition
+            mapped.append(item)
+    if len(mapped) > MAX_INSERTS:
+        raise ValueError(f"После удаления пауз получится больше {MAX_INSERTS} фото-вставок")
+    mapped.sort(key=lambda item: (item["start"], item["end"]))
+    return mapped
+
+
 def _layout(value: Any, dimensions: tuple[int, int], width: int, height: int) -> dict[str, Any]:
     if not isinstance(value, dict):
         raise ValueError("Нет геометрии фото-вставки")
@@ -175,7 +274,8 @@ def _validate(raw: dict[str, Any], photo_dims: list[tuple[int, int]],
 
 def plan_photo_inserts(photos: list[tuple[str, bytes]], frames: list[bytes],
                        segments_json: str, srt_text: str, duration: float,
-                       width: int, height: int, model: str = "") -> dict[str, Any]:
+                       width: int, height: int, model: str = "",
+                       timeline_segments: Optional[list[dict[str, Any]]] = None) -> dict[str, Any]:
     if not photos or len(photos) > MAX_PHOTOS:
         raise ValueError(f"Нужно от 1 до {MAX_PHOTOS} фотографий")
     if not frames or len(frames) > MAX_FRAMES:
@@ -187,6 +287,12 @@ def plan_photo_inserts(photos: list[tuple[str, bytes]], frames: list[bytes],
     transcript = _segments(segments_json, srt_text, duration)
     if not transcript:
         raise ValueError("Для расстановки фото нужна транскрибация с таймкодами")
+    spans = _timeline_spans(timeline_segments, duration) if timeline_segments is not None else None
+    if spans is not None:
+        transcript = _segments_on_timeline(transcript, spans)
+        if not transcript:
+            raise ValueError("После удаления пауз не осталось речи для расстановки фотографий")
+        duration = spans[-1]["timeline_end"]
     chosen = model.strip() or os.getenv("PHOTO_DIRECTOR_MODEL", DEFAULT_MODEL)
     with tempfile.TemporaryDirectory(prefix="ai-photo-timeline-") as temporary:
         temp = Path(temporary)
@@ -216,7 +322,9 @@ def plan_photo_inserts(photos: list[tuple[str, bytes]], frames: list[bytes],
             "а располагай оригинальную фотографию относительно говорящего. "
             "Не закрывай лицо, руки при существенных жестах и нижние 22% кадра (субтитры). "
             "Размещай вставки в момент соответствующих слов, обычно на 1–3 секунды, без наложения во времени. "
-            "Подбирай вход и выход по смыслу/ритму: спокойное объяснение — fade или zoom-in, "
+            + ("Время транскрипта и длительность уже относятся к таймлайну после удаления пауз. "
+               "Не ставь фото на удалённые интервалы. " if spans is not None else "")
+            + "Подбирай вход и выход по смыслу/ритму: спокойное объяснение — fade или zoom-in, "
             "эмоциональный акцент — pop, новый тезис — slide-left/slide-right/slide-up, "
             "bounce используй редко и только для сильного акцента. Не повторяй один эффект во всех вставках "
             "и не назначай разные эффекты автоматически каждой фотографии. "
@@ -238,4 +346,7 @@ def plan_photo_inserts(photos: list[tuple[str, bytes]], frames: list[bytes],
             f"Транскрипт: {json.dumps(transcript, ensure_ascii=False)}"
         )
         response = opencode_client.ask_json(prompt, model=chosen, attachments=attachments, retries=0)
-        return {"model": chosen, "inserts": _validate(response, dims, duration, width, height)}
+        inserts = _validate(response, dims, duration, width, height)
+        if spans is not None:
+            inserts = _placements_to_source_timeline(inserts, spans)
+        return {"model": chosen, "inserts": inserts}

@@ -153,7 +153,10 @@ class MontageCleanupTests(unittest.TestCase):
         job, workdir = self.make_job()
         outside = self.root / "outside.mp4"
         outside.write_bytes(b"outside")
-        os.symlink(outside, workdir / "zoom.mp4")
+        try:
+            os.symlink(outside, workdir / "zoom.mp4")
+        except (NotImplementedError, OSError) as exc:
+            self.skipTest(f"file symlink support is unavailable: {exc}")
 
         summary = app._cleanup_render_artifacts(job["id"], job)
         rejected = app._cleanup_allowed_paths(
@@ -165,7 +168,10 @@ class MontageCleanupTests(unittest.TestCase):
         external_job.mkdir()
         external_state = external_job / "job_state.json"
         external_state.write_text('{"id":"linked"}', encoding="utf-8")
-        os.symlink(external_job, app.MONTAGE_WORK / "linked")
+        try:
+            os.symlink(external_job, app.MONTAGE_WORK / "linked")
+        except (NotImplementedError, OSError) as exc:
+            self.skipTest(f"directory symlink support is unavailable: {exc}")
         app._recover_montage_jobs()
 
         self.assertFalse(summary["errors"])

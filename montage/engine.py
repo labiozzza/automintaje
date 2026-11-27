@@ -411,6 +411,12 @@ def build_words_srt(segments: list[dict[str, Any]]) -> str:
     return "\n".join(lines).strip() + "\n"
 
 
+def _write_srt_text(path: Path, text: str) -> None:
+    """Write SRT with normalized newlines, including on Windows."""
+    normalized = text.replace("\r\n", "\n").replace("\r", "\n")
+    path.write_bytes(normalized.encode("utf-8"))
+
+
 def build_word_timing_srt(segments: list[dict[str, Any]]) -> str:
     timed_words = [
         {
@@ -951,7 +957,7 @@ def render_montage(
     load_secrets_env()
     workdir.mkdir(parents=True, exist_ok=True)
     transcript = Path(workdir) / f"{job_id}_words.srt"
-    transcript.write_text(srt_text, encoding="utf-8")
+    _write_srt_text(transcript, srt_text)
 
     # Diagnostic mode: collect every ffmpeg/worker command for later audit.
     # Activated by AUTOMONTAGE_KEEP_INTERMEDIATES=1.
@@ -1194,7 +1200,9 @@ def render_montage(
     use_bigpickle = bool(options.get("bigpickle", True)) and internet_available()
 
     log_cb(f"BigPickle: {use_bigpickle} (интернет {'есть' if internet_available() else 'нет'})")
-    ai_model = str(options.get("ai_model") or "").strip() or os.getenv("BIGPICKLE_MODEL", "opencode/big-pickle").strip()
+    ai_model = str(options.get("ai_model") or "").strip() or os.getenv(
+        "BIGPICKLE_MODEL", "openrouter/openai/gpt-6-luna"
+    ).strip()
     log_cb(f"Модель ИИ: {ai_model}")
 
     tracking_path = workdir / "face_tracking.json"

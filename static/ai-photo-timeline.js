@@ -47,6 +47,24 @@ function aiPhotoStatus(message) {
   document.getElementById('aiPhotoStatus').textContent = message;
 }
 
+async function parsePhotoPlanResponse(response) {
+  const responseText = await response.text();
+  let payload;
+  try {
+    payload = JSON.parse(responseText);
+  } catch {
+    if (!response.ok) throw new Error(`HTTP ${response.status} (ответ сервера не JSON)`);
+    throw new Error('Сервер вернул некорректный JSON');
+  }
+  if (!response.ok) {
+    throw new Error(typeof payload?.detail === 'string' ? payload.detail : `HTTP ${response.status}`);
+  }
+  if (!payload || typeof payload !== 'object' || Array.isArray(payload)) {
+    throw new Error('Сервер вернул некорректный JSON');
+  }
+  return payload;
+}
+
 function waitForVideoEvent(video, eventName, timeoutMs) {
   return new Promise((resolve, reject) => {
     let timeout;
@@ -100,9 +118,18 @@ async function aiPhotoReferenceFrames(video) {
 async function runAiPhotoDirector() {
   if (aiPhotoBusy) return;
   if (!aiPhotoFiles.length) { aiPhotoStatus('Выберите фотографии для ИИ'); return; }
-  if (document.getElementById('silenceTrimEnabled')?.checked) {
-    aiPhotoStatus('Авторасстановка недоступна вместе с удалением пауз: таймлайн пока использует исходные таймкоды.');
-    return;
+  const trimEnabled = !!document.getElementById('silenceTrimEnabled')?.checked;
+  if (trimEnabled) {
+    if (silenceSettingsTimer) {
+      clearTimeout(silenceSettingsTimer);
+      silenceSettingsTimer = null;
+      refreshSilenceCutsFromSettings();
+    }
+    if (!silenceAnalysisId || !silenceAnalysis
+        || Date.now() >= Number(silenceAnalysis.expires_at_ms || 0)) {
+      aiPhotoStatus('Сначала запустите анализ тишины для этого видео. Результат расстановки будет учтён после удаления пауз.');
+      return;
+    }
   }
   const video = document.getElementById('projectPreviewVideo');
   const existing = montageOverlays.filter(item => item.aiGenerated);
@@ -126,12 +153,20 @@ async function runAiPhotoDirector() {
     data.append('duration', String(sampled.duration));
     data.append('video_width', String(sampled.width));
     data.append('video_height', String(sampled.height));
+    if (trimEnabled) {
+      data.append('silence_analysis_id', silenceAnalysisId);
+      data.append('silence_cuts_json', JSON.stringify(silenceCuts.map(cut => ({
+        cut_id:cut.cut_id,
+        start_ms:Math.round(cut.start_ms),
+        end_ms:Math.round(cut.end_ms),
+        origin:cut.origin,
+      }))));
+    }
     const chosenModel = document.getElementById('aiPhotoModel')?.value || AI_PHOTO_DEFAULT_MODEL;
     data.append('model', chosenModel);
     aiPhotoStatus(`Анализирую смысл и композицию: ${chosenModel}…`);
     const res = await fetch('/api/montage/photo-plan', {method:'POST', body:data});
-    const payload = await res.json();
-    if (!res.ok) throw new Error(typeof payload.detail === 'string' ? payload.detail : `HTTP ${res.status}`);
+    const payload = await parsePhotoPlanResponse(res);
     const inserts = payload.inserts || [];
     if (!inserts.length) { aiPhotoStatus('ИИ не нашёл подходящих по смыслу фото. Таймлайн не изменён.'); return; }
     const manual = montageOverlays.filter(item => !item.aiGenerated);

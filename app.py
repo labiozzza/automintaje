@@ -17,6 +17,7 @@ from pydantic import BaseModel, Field
 import dev_queue
 import publication_queue
 from file_lock import lock_exclusive_nonblocking, unlock
+from process_utils import process_is_alive
 
 import whisper
 from pyannote.audio import Pipeline as DiarizationPipeline
@@ -1098,6 +1099,7 @@ from montage.silence_trim import (
     normalize_cut_list,
     parse_frame_rate,
     retained_frame_segments,
+    retained_timeline_segments,
 )
 from montage.color_pipeline import probe_color_profile
 from montage import cover_generator
@@ -1237,13 +1239,7 @@ async def _expire_silence_sessions() -> None:
                     owner_pid = 0
                 owner_alive = False
                 if owner_pid > 0 and owner_pid != os.getpid():
-                    try:
-                        os.kill(owner_pid, 0)
-                        owner_alive = True
-                    except ProcessLookupError:
-                        owner_alive = False
-                    except PermissionError:
-                        owner_alive = True
+                    owner_alive = process_is_alive(owner_pid)
                 if not owner_alive:
                     # Old un-namespaced sessions and dead workers cannot be
                     # resumed by this process and are safe to expire here.
@@ -2728,6 +2724,7 @@ def _render_prepared_video(purpose: str, source, target_dir, stem: str,
     publisher = InstagramPublisher(
         montage_engine.INSTAPOSTER_DIR, shutil.which("ffmpeg") or "ffmpeg",
         target_dir / "publish.log", lambda message: None,
+        require_auth=False,
     )
     return publisher.prepare_variant(source, target_dir, stem, "normal", progress)
 
@@ -4431,7 +4428,7 @@ def _normalize_ai_model(raw: Any) -> str:
 async def ai_models_list():
     load_secrets_env()
     models = montage_ai_models()
-    default_model = os.getenv("BIGPICKLE_MODEL", "opencode/big-pickle").strip()
+    default_model = os.getenv("BIGPICKLE_MODEL", "openrouter/openai/gpt-6-luna").strip()
     return {"available": bool(models), "models": models, "default": default_model}
 
 
@@ -5251,6 +5248,8 @@ async def montage_ai_photo_plan(
     video_width: int = Form(...),
     video_height: int = Form(...),
     model: str = Form(""),
+    silence_analysis_id: str = Form(""),
+    silence_cuts_json: str = Form("[]"),
 ):
     """AI proposes placements; no timeline, job or media file is mutated."""
     from montage import photo_director
@@ -5275,12 +5274,42 @@ async def montage_ai_photo_plan(
         if not content or len(content) > 2 * 1024 * 1024:
             raise HTTPException(422, "Слишком большой или пустой кадр видео")
         frame_data.append(content)
+    timeline_segments = None
+    if silence_analysis_id:
+        silence_session = await _analysis_session(silence_analysis_id)
+        if not silence_session:
+            raise HTTPException(410, "Анализ тишины истёк. Повторите анализ исходного видео.")
+        try:
+            raw_cuts = json.loads(silence_cuts_json or "[]")
+            source_duration_ms = int(silence_session["source_duration_ms"])
+            if not isinstance(raw_cuts, list):
+                raise ValueError("cut list must be an array")
+            normalized = normalize_cut_list(raw_cuts, source_duration_ms)
+            source_fps = parse_frame_rate(silence_session.get("fps") or "30/1")
+            total_frames = max(1, ceil_fraction(
+                Fraction(source_duration_ms, 1000) * source_fps
+            ))
+            effective = effective_frame_intervals(
+                normalized, source_fps, source_duration_ms, total_frames
+            )
+            retained_frame_segments(effective, total_frames)
+            timeline_segments = retained_timeline_segments(
+                effective, source_fps, total_frames
+            )
+        except (KeyError, TypeError, ValueError, json.JSONDecodeError) as exc:
+            raise HTTPException(422, "Не удалось построить таймлайн после удаления пауз") from exc
+        source_duration = source_duration_ms / 1000.0
+        frame_tolerance = float(1 / source_fps) + 0.1
+        if abs(float(duration) - source_duration) > frame_tolerance:
+            raise HTTPException(
+                409, "Анализ тишины относится к другому видео. Повторите анализ текущего исходника."
+            )
     selected_model = _normalize_ai_model(model)
     try:
         return await asyncio.to_thread(
             photo_director.plan_photo_inserts, photo_data, frame_data,
             segments_json, srt_text[:60000], duration,
-            video_width, video_height, selected_model,
+            video_width, video_height, selected_model, timeline_segments,
         )
     except ValueError as exc:
         raise HTTPException(422, str(exc)) from exc

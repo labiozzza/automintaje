@@ -309,10 +309,12 @@ class PublishEndpointGuardTest(unittest.TestCase):
                         data={"targets_json": json.dumps([TARGET])},
                     )
                     self.assertEqual(resp.status_code, 200)
-                    for _ in range(200):
-                        await asyncio.sleep(0)
-                        if not app_module._publish_lock(job_id).locked():
-                            break
+                    deadline = asyncio.get_running_loop().time() + 2
+                    while (
+                        app_module._publish_lock(job_id).locked()
+                        and asyncio.get_running_loop().time() < deadline
+                    ):
+                        await asyncio.sleep(0.01)
             self.assertFalse(app_module._publish_lock(job_id).locked())
             self.assertEqual(app_module.jobs[job_id]["status"], "error")
 

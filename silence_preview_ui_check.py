@@ -7,7 +7,7 @@ Playwright environment. The probe uses synthetic cuts in browser memory only.
 from playwright.sync_api import sync_playwright
 
 
-BASE_URL = "http://127.0.0.1:8000/"
+BASE_URL = "http://127.0.0.1:8000"
 
 
 def main():
@@ -56,11 +56,11 @@ def main():
             }"""
         )
         assert safety["defaults"] == {
-            "silenceThreshold": "-50", "silenceMinMs": "700",
-            "silencePreMs": "300", "silencePostMs": "300",
+            "silenceThreshold": "-55", "silenceMinMs": "900",
+            "silencePreMs": "450", "silencePostMs": "450",
         }, safety
         assert safety["zoomInterval"] == "3", safety
-        assert safety["cuts"] == [{"start_ms": 1700, "end_ms": 4300}], safety
+        assert safety["cuts"] == [{"start_ms": 1550, "end_ms": 4450}], safety
         assert safety["refreshed"] == [{"start_ms": 1500, "end_ms": 4500}], safety
         result = page.evaluate(
             """() => {

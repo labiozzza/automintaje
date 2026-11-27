@@ -100,8 +100,10 @@ class ElementaryToolsTests(unittest.TestCase):
         self.assertEqual(result, Path(os.path.abspath(output)))
         command = run.call_args.args[0]
         self.assertEqual(command[:4], ["opencode", "run", "--agent", "elementary-imagegen"])
-        self.assertIn("Создай изображение по приложенному брифу", command[4])
-        self.assertEqual(command[5], "--file")
+        self.assertEqual(command[4:6], ["--file", str(brief.resolve())])
+        self.assertIn(str(output.resolve()), command[-1])
+        self.assertIn("аргумент `out` инструмента", command[-1])
+        self.assertIn("Создай изображение по приложенному брифу", command[-1])
         self.assertNotIn("--auto", command)
         self.assertNotIn("--pure", command)
 
@@ -116,6 +118,135 @@ class ElementaryToolsTests(unittest.TestCase):
             with self.assertRaisesRegex(RuntimeError, "File not found") as raised:
                 elementary.run_imagegen(brief_path=brief, output_path=output, executable="opencode")
         self.assertNotIn("\x1b", str(raised.exception))
+
+    def test_missing_image_error_includes_agent_response(self):
+        brief = self.root / "brief.json"
+        brief.write_text("{}", encoding="utf-8")
+        output = self.root / "raw.png"
+        result = subprocess.CompletedProcess(
+            ["opencode"], 0, stdout="No output path was provided", stderr=""
+        )
+        with mock.patch.object(elementary.opencode_client, "run_agent_command", return_value=result):
+            with self.assertRaisesRegex(RuntimeError, "No output path was provided"):
+                elementary.run_imagegen(brief_path=brief, output_path=output, executable="opencode")
+
+    def test_missing_gpt_imagegen_plugin_error_explains_global_plugin_setup(self):
+        brief = self.root / "brief.json"
+        brief.write_text("{}", encoding="utf-8")
+        output = self.root / "raw.png"
+        result = subprocess.CompletedProcess(
+            ["opencode"], 1, stdout="", stderr='No tool named "gpt_imagegen"'
+        )
+        with mock.patch.object(elementary.opencode_client, "run_agent_command", return_value=result):
+            with self.assertRaises(RuntimeError) as raised:
+                elementary.run_imagegen(brief_path=brief, output_path=output, executable="opencode")
+
+        self.assertIn("gpt_imagegen", str(raised.exception))
+        self.assertIn("opencode-gpt-imagegen", str(raised.exception))
+
+    def test_invalid_image_credentials_explain_reauthentication(self):
+        brief = self.root / "brief.json"
+        brief.write_text("{}", encoding="utf-8")
+        output = self.root / "raw.png"
+        result = subprocess.CompletedProcess(
+            ["opencode"], 1, stdout="",
+            stderr="The OpenAI connection's sign-in method (chatgpt-token-sharing) cannot generate images.",
+        )
+        with mock.patch.object(elementary.opencode_client, "run_agent_command", return_value=result):
+            with self.assertRaises(RuntimeError) as raised:
+                elementary.run_imagegen(brief_path=brief, output_path=output, executable="opencode")
+
+        self.assertIn("opencode auth login openai --method chatgpt-headless", str(raised.exception))
+        self.assertIn("chatgpt-token-sharing", str(raised.exception))
+
+    def test_hosted_image_balance_error_reports_wrong_route_without_retry(self):
+        brief = self.root / "brief.json"
+        brief.write_text("{}", encoding="utf-8")
+        result = subprocess.CompletedProcess(
+            ["opencode"], 1, stdout="Image request failed.", stderr=(
+                "Image request failed: Insufficient balance. "
+                "This request is pay-as-you-go, billed to OpenCode Models credits."
+            )
+        )
+        with mock.patch.object(elementary.opencode_client, "run_agent_command", return_value=result) as run:
+            with self.assertRaises(RuntimeError) as raised:
+                elementary.run_imagegen(
+                    brief_path=brief,
+                    output_path=self.root / "raw.png",
+                    executable="opencode",
+                )
+
+        self.assertIn("hosted image-модель", str(raised.exception))
+        self.assertIn("gpt_imagegen", str(raised.exception))
+        self.assertIn("pay-as-you-go", str(raised.exception))
+        self.assertIn("Пополнять баланс", str(raised.exception))
+        run.assert_called_once()
+
+    def test_imagegen_normalizes_alternate_native_output_extension(self):
+        brief = self.root / "brief.json"
+        brief.write_text("{}", encoding="utf-8")
+        output = self.root / "raw.png"
+
+        def fake_run(command, **_kwargs):
+            Image.new("RGB", (128, 192), "violet").save(output.with_suffix(".jpg"))
+            return subprocess.CompletedProcess(command, 0, stdout="generated", stderr="")
+
+        with mock.patch.object(elementary.opencode_client, "run_agent_command", side_effect=fake_run):
+            result = elementary.run_imagegen(brief_path=brief, output_path=output, executable="opencode")
+
+        self.assertEqual(result, output.resolve())
+        self.assertTrue(output.is_file())
+        self.assertFalse(output.with_suffix(".jpg").exists())
+        with Image.open(output) as generated:
+            self.assertEqual(generated.format, "PNG")
+
+    def test_project_uses_subscription_image_plugin_not_hosted_model(self):
+        project = Path(__file__).resolve().parent
+        config = json.loads((project / "opencode.json").read_text(encoding="utf-8"))
+        agent = (project / ".opencode" / "agents" / "elementary-imagegen.md").read_text(encoding="utf-8")
+
+        self.assertNotIn("image_generate", config.get("experimental", {}))
+        self.assertEqual(config["providers"]["openai"]["models"]["gpt-image-2"]["type"], "image")
+        self.assertEqual(
+            config["providers"]["openai"]["models"]["gpt-image-2"]["package"],
+            "@opencode/ai/providers/openai/images",
+        )
+        self.assertEqual(
+            config["providers"]["openai"]["models"]["gpt-image-2"]["capabilities"]["output"],
+            ["image/png", "image/jpeg", "image/webp"],
+        )
+        self.assertIn("action: gpt_imagegen", agent)
+        self.assertIn('resource: "*"', agent)
+        self.assertIn("Call `gpt_imagegen` exactly once", agent)
+        self.assertIn("`out`", agent)
+        self.assertIn("941x1672", agent)
+        self.assertNotIn("opencode/grok-imagine-image-2.0", agent)
+        self.assertIn("action: read", agent)
+        self.assertIn("action: edit", agent)
+
+    def test_imagegen_prefers_latest_desktop_cli_to_path_fallback(self):
+        appdata = self.root / "AppData"
+        older = appdata / "ai.opencode.desktop" / "cli" / "2.3.2-x64" / "opencode-cli.exe"
+        newer = appdata / "ai.opencode.desktop" / "cli" / "2.4.2-x64" / "opencode-cli.exe"
+        older.parent.mkdir(parents=True)
+        newer.parent.mkdir(parents=True)
+        older.touch()
+        newer.touch()
+
+        with mock.patch.dict(os.environ, {"APPDATA": str(appdata), "OPENCODE_BIN": ""}):
+            with mock.patch.object(elementary.shutil, "which", return_value="opencode.cmd"):
+                self.assertEqual(elementary._resolve_opencode_cli(), str(newer))
+
+    def test_imagegen_respects_explicit_cli_override(self):
+        with mock.patch.dict(os.environ, {"OPENCODE_BIN": "environment-opencode"}):
+            self.assertEqual(
+                elementary._resolve_opencode_cli("explicit-opencode"),
+                "explicit-opencode",
+            )
+            self.assertEqual(
+                elementary._resolve_opencode_cli(),
+                "environment-opencode",
+            )
 
     def test_imagegen_attaches_only_the_user_supplied_reference(self):
         brief = self.root / "brief.json"
@@ -368,7 +499,7 @@ class ElementaryApiTests(unittest.TestCase):
         with mock.patch.object(app_module, "ELEMENTARY_ROOT", self.elementary_root):
             with self.assertRaises(app_module.HTTPException) as raised:
                 asyncio.run(app_module.start_elementary_generation(
-                    self.request("192.0.2.12"), exact_text="Текст", caption="",
+                    self.request("10.0.0.2"), exact_text="Текст", caption="",
                     youtube_title="", reference=None,
                 ))
         self.assertEqual(raised.exception.status_code, 403)

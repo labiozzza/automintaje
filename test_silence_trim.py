@@ -14,6 +14,7 @@ from montage.silence_trim import (
     normalize_cut_list,
     parse_frame_rate,
     retained_frame_segments,
+    retained_timeline_segments,
 )
 
 
@@ -94,6 +95,25 @@ class CutListTests(unittest.TestCase):
         with self.assertRaisesRegex(ValueError, "entire video"):
             retained_frame_segments(effective, 60)
 
+    def test_retained_spans_map_to_contiguous_output_time(self):
+        fps = Fraction(30, 1)
+        raw = normalize_cut_list([
+            {"cut_id": "middle", "start_ms": 2000, "end_ms": 5000, "origin": "auto"}
+        ], 10_000)
+        effective = effective_frame_intervals(raw, fps, 10_000)
+
+        spans = retained_timeline_segments(effective, fps, 300)
+
+        self.assertEqual(len(spans), 2)
+        self.assertEqual(spans[0], {
+            "source_start": 0.0, "source_end": 2.0,
+            "timeline_start": 0.0, "timeline_end": 2.0,
+        })
+        self.assertEqual(spans[1], {
+            "source_start": 5.0, "source_end": 10.0,
+            "timeline_start": 2.0, "timeline_end": 7.0,
+        })
+
     def test_concat_graph_interleaves_audio_video_segments(self):
         raw = normalize_cut_list([
             {"cut_id": "middle", "start_ms": 1000, "end_ms": 2000, "origin": "manual"}
@@ -104,6 +124,10 @@ class CutListTests(unittest.TestCase):
             audio_start_offset_seconds=0.1,
         )
         self.assertEqual(segments, [(0, 30), (60, 90)])
+        self.assertIn("[vnorm]split=2[vsrc0][vsrc1]", graph)
+        self.assertIn("[anorm]asplit=2[asrc0][asrc1]", graph)
+        self.assertIn("[vsrc0]trim=start_frame=0:end_frame=30", graph)
+        self.assertIn("[asrc1]atrim=start_sample=96000:end_sample=144000", graph)
         self.assertIn("concat=n=2:v=1:a=1[vout][aout]", graph)
         self.assertIn("[v0][a0][v1][a1]concat", graph)
         self.assertIn("start_sample=96000:end_sample=144000", graph)

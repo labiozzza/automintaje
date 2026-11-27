@@ -2,6 +2,7 @@ from __future__ import annotations
 
 import atexit
 import json
+import logging
 import os
 import re
 import shutil
@@ -10,8 +11,12 @@ import subprocess
 import tempfile
 import threading
 import time
+from contextlib import contextmanager
 from pathlib import Path
 from typing import Any, Callable, Optional
+
+
+_LOGGER = logging.getLogger(__name__)
 
 
 class OpenCodeError(RuntimeError):
@@ -49,6 +54,10 @@ class InvalidJSONError(OpenCodeError):
 class CliError(OpenCodeError):
     reason = "cli"
     retryable = True
+
+
+class CliNotFoundError(CliError):
+    retryable = False
 
 
 # Defaults are intentionally independent: the inactivity timeout guards against
@@ -150,6 +159,34 @@ def _safe_close(stream: Any) -> None:
             stream.close()
     except Exception:
         pass
+
+
+def _cleanup_temp_directory(directory: tempfile.TemporaryDirectory) -> None:
+    """Retry transient Windows file locks without masking the CLI result."""
+    last_error: Optional[OSError] = None
+    for attempt in range(3):
+        try:
+            directory.cleanup()
+            return
+        except OSError as exc:
+            last_error = exc
+            if attempt < 2:
+                time.sleep(0.1 * (attempt + 1))
+
+    _LOGGER.warning(
+        "Could not remove temporary OpenCode directory %s: %s",
+        directory.name,
+        last_error,
+    )
+
+
+@contextmanager
+def _temporary_directory(prefix: str):
+    directory = tempfile.TemporaryDirectory(prefix=prefix)
+    try:
+        yield directory.name
+    finally:
+        _cleanup_temp_directory(directory)
 
 
 def _terminate_tree(proc: subprocess.Popen) -> None:
@@ -325,21 +362,26 @@ def _run_attempt(
     on_activity: Callable[[int], None],
     attachments: tuple[Path, ...] = (),
 ) -> dict[str, Any]:
-    with tempfile.TemporaryDirectory(prefix="montage-opencode-") as temporary:
+    with _temporary_directory(prefix="montage-opencode-") as temporary:
         Path(temporary, "opencode.json").write_text(json.dumps({
             "$schema": "https://opencode.ai/config.json",
             "permission": "deny",
             "share": "disabled",
         }), encoding="utf-8")
-        proc = subprocess.Popen(
-            [executable, "run", "--pure", "-m", model, "--format", "json"]
-            + [arg for file in attachments for arg in ("--file", str(file))] + [prompt],
-            cwd=Path(temporary),
-            env=allowed_env,
-            stdout=subprocess.PIPE,
-            stderr=subprocess.PIPE,
-            **({"start_new_session": True} if os.name != "nt" else {}),
-        )
+        try:
+            proc = subprocess.Popen(
+                [executable, "run", "-m", model, "--format", "json"]
+                + [arg for file in attachments for arg in ("--file", str(file))] + [prompt],
+                cwd=Path(temporary),
+                env=allowed_env,
+                stdout=subprocess.PIPE,
+                stderr=subprocess.PIPE,
+                **({"start_new_session": True} if os.name != "nt" else {}),
+            )
+        except FileNotFoundError as exc:
+            raise CliNotFoundError(
+                "Не найден OpenCode CLI. Проверьте установку или путь в OPENCODE_BIN."
+            ) from exc
         _register_proc(proc)
         lock = threading.Lock()
         state: dict[str, Any] = {
@@ -439,16 +481,17 @@ def ask_json(
 ) -> dict[str, Any]:
     if len(prompt) > 60_000:
         raise OpenCodeError("Запрос к GPT слишком большой")
-    executable = os.environ.get("OPENCODE_BIN") or "opencode"
+    executable = os.environ.get("OPENCODE_BIN") or shutil.which("opencode") or "opencode"
     selected_model = model or os.environ.get("MONTAGE_MODEL") or "opencode/big-pickle"
+    allowed_env_names = {
+        "HOME", "PATH", "SHELL", "TMPDIR", "LANG", "LC_ALL", "TERM", "USER", "LOGNAME",
+        "XDG_CONFIG_HOME", "XDG_DATA_HOME", "HTTPS_PROXY", "HTTP_PROXY", "NO_PROXY",
+        "SSL_CERT_FILE", "NODE_EXTRA_CA_CERTS", "OPENCODE_CLIENT", "PWD", "OLDPWD",
+        "COMMAND_MODE", "__CFBUNDLEIDENTIFIER", "SYSTEMROOT",
+    }
     allowed_env = {
         key: value for key, value in os.environ.items()
-        if key in {
-            "HOME", "PATH", "SHELL", "TMPDIR", "LANG", "LC_ALL", "TERM", "USER", "LOGNAME",
-            "XDG_CONFIG_HOME", "XDG_DATA_HOME", "HTTPS_PROXY", "HTTP_PROXY", "NO_PROXY",
-            "SSL_CERT_FILE", "NODE_EXTRA_CA_CERTS", "OPENCODE_CLIENT", "PWD", "OLDPWD",
-            "COMMAND_MODE", "__CFBundleIdentifier",
-        }
+        if key.upper() in allowed_env_names
     }
     if idle_timeout is None:
         idle_timeout = _env_float("OPENCODE_IDLE_TIMEOUT", DEFAULT_IDLE_TIMEOUT)
@@ -501,14 +544,14 @@ def ask_json(
                     "activity", number, f"Модель отвечает, получено событий: {count}"
                 ),
             )
+            if result["cli_error"]:
+                raise _error_for("cli", result["cli_error"], result["cli_retryable"])
             if result["returncode"] != 0:
                 stderr = result["stderr"][-500:]
                 message = f"OpenCode завершился с кодом {result['returncode']}"
                 if stderr:
                     message += f": {stderr}"
                 raise CliError(message)
-            if result["cli_error"]:
-                raise _error_for("cli", result["cli_error"], result["cli_retryable"])
             report("response_received", attempt, "Ответ BigPickle получен, проверяем JSON")
             parsed = _json_object(result["text"])
             if parsed is None:

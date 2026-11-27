@@ -16,18 +16,22 @@ def _connect() -> sqlite3.Connection:
     DB_PATH.parent.mkdir(parents=True, exist_ok=True)
     connection = sqlite3.connect(str(DB_PATH), timeout=5)
     connection.row_factory = sqlite3.Row
-    connection.execute("PRAGMA busy_timeout = 5000")
-    connection.execute(
-        """
-        CREATE TABLE IF NOT EXISTS development_notes (
-            id TEXT PRIMARY KEY,
-            text TEXT NOT NULL CHECK(length(trim(text)) BETWEEN 1 AND 10000),
-            created_at TEXT NOT NULL,
-            updated_at TEXT NOT NULL
+    try:
+        connection.execute("PRAGMA busy_timeout = 5000")
+        connection.execute(
+            """
+            CREATE TABLE IF NOT EXISTS development_notes (
+                id TEXT PRIMARY KEY,
+                text TEXT NOT NULL CHECK(length(trim(text)) BETWEEN 1 AND 10000),
+                created_at TEXT NOT NULL,
+                updated_at TEXT NOT NULL
+            )
+            """
         )
-        """
-    )
-    connection.commit()
+        connection.commit()
+    except BaseException:
+        connection.close()
+        raise
     return connection
 
 

@@ -505,6 +505,7 @@ def _bridge_upload(module: ModuleType, payload: dict[str, Any], protocol: Any, c
 def _bridge_main(script: Path) -> int:
     protocol = sys.stdout
     sink = open(os.devnull, "w", encoding="utf-8")
+    payload: dict[str, Any] = {}
     try:
         payload = json.loads(sys.stdin.readline())
         with contextlib.redirect_stdout(sink), contextlib.redirect_stderr(sink):
@@ -530,6 +531,25 @@ def _bridge_main(script: Path) -> int:
             kind = "invalid_request"
         _emit(protocol, {"type": "error", "kind": kind, "message": "YouTube upload request is invalid"})
         return 20
+    except ModuleNotFoundError as exc:
+        missing_module = str(exc.name or "unknown")
+        _emit(protocol, {
+            "type": "error",
+            "kind": "dependency_missing",
+            "message": f"YouTube dependency is missing: {missing_module}. Install requirements.txt.",
+        })
+        return 12
+    except FileNotFoundError:
+        oauth_client = script.resolve().with_name("client_secret.json")
+        if payload.get("action") == "reauth" and not oauth_client.is_file():
+            _emit(protocol, {
+                "type": "error",
+                "kind": "oauth_client_missing",
+                "message": f"YouTube OAuth client file is missing: {oauth_client}",
+            })
+            return 11
+        _emit(protocol, {"type": "error", "kind": "required_file_missing", "message": "A required YouTube file is missing"})
+        return 11
     except Exception:
         _emit(protocol, {"type": "error", "kind": "upload_failed", "message": "YouTube upload failed"})
         return 30

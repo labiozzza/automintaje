@@ -25,6 +25,7 @@ VIDEO_WIDTH = 1080
 VIDEO_HEIGHT = 1920
 MAX_REFERENCE_BYTES = 12 * 1024 * 1024
 MAX_IMAGE_PIXELS = 30_000_000
+IMAGE_OUTPUT_SUFFIXES = (".png", ".jpg", ".jpeg", ".webp", ".gif")
 ANSI_ESCAPE_RE = re.compile(r"\x1B(?:[@-Z\\-_]|\[[0-?]*[ -/]*[@-~])")
 _VARIANT_ART_DIRECTIONS = (
     "A tactile cut-paper collage with torn edges, layered depth, and visible handmade paper fibers.",
@@ -88,13 +89,16 @@ def run_imagegen(
     if not brief_path.is_file():
         raise ValueError("Не найден бриф генерации")
     output_path.parent.mkdir(parents=True, exist_ok=True)
-    if output_path.is_symlink():
-        raise ValueError("Путь результата не должен быть символической ссылкой")
-    output_path.unlink(missing_ok=True)
-    cli = executable or os.environ.get("OPENCODE_BIN") or shutil.which("opencode") or "opencode"
+    output_candidates = tuple(dict.fromkeys(
+        [output_path] + [output_path.with_suffix(suffix) for suffix in IMAGE_OUTPUT_SUFFIXES]
+    ))
+    for candidate in output_candidates:
+        if candidate.is_symlink():
+            raise ValueError("Путь результата не должен быть символической ссылкой")
+        candidate.unlink(missing_ok=True)
+    cli = _resolve_opencode_cli(executable)
     command = [
         cli, "run", "--agent", "elementary-imagegen",
-        "Создай изображение по приложенному брифу. Ответь только путём созданного файла.",
         "--file", str(brief_path),
     ]
     if reference_path is not None:
@@ -102,6 +106,11 @@ def run_imagegen(
         validate_reference(ref)
         ref = ref.resolve()
         command.extend(["--file", str(ref)])
+    command.append(
+        "Создай изображение по приложенному брифу. "
+        f"Передай этот абсолютный путь в аргумент `out` инструмента: {output_path}. "
+        "Ответь только путём созданного файла."
+    )
     try:
         result = opencode_client.run_agent_command(
             command,
@@ -110,24 +119,178 @@ def run_imagegen(
             cancel_event=cancel_event,
         )
     except opencode_client.AgentCancelledError:
-        output_path.unlink(missing_ok=True)
+        _discard_image_candidates(output_candidates)
         raise
     except opencode_client.HardTimeoutError as exc:
+        _discard_image_candidates(output_candidates)
         raise RuntimeError("Генерация изображения превысила лимит времени") from exc
     if result.returncode != 0:
         detail = ANSI_ESCAPE_RE.sub("", result.stderr or result.stdout or "").strip()[-600:]
+        _discard_image_candidates(output_candidates)
+        if _image_balance_insufficient(detail):
+            raise RuntimeError(
+                _image_balance_insufficient_message()
+                + (f" Ответ агента: {detail}" if detail else "")
+            )
+        if _image_auth_invalid(detail):
+            raise RuntimeError(_image_auth_invalid_message() + (f" Ответ агента: {detail}" if detail else ""))
+        if _image_generation_unavailable(detail):
+            raise RuntimeError(_image_generation_unavailable_message() + (f" Ответ агента: {detail}" if detail else ""))
         raise RuntimeError("OpenCode не смог создать изображение" + (f": {detail}" if detail else ""))
-    if not output_path.is_file() or output_path.is_symlink() or output_path.stat().st_size == 0:
-        raise RuntimeError("Агент завершился, но файл изображения не создан")
+    for candidate in output_candidates:
+        if candidate.is_symlink():
+            raise RuntimeError("OpenCode создал небезопасный файл результата")
+    generated_path = next(
+        (candidate for candidate in output_candidates
+         if candidate.is_file() and candidate.stat().st_size > 0),
+        None,
+    )
+    if generated_path is None:
+        detail = ANSI_ESCAPE_RE.sub("", result.stdout or result.stderr or "").strip()[-600:]
+        message = "Агент завершился, но файл изображения не создан"
+        if _image_balance_insufficient(detail):
+            message = _image_balance_insufficient_message()
+        elif _image_auth_invalid(detail):
+            message = _image_auth_invalid_message()
+        elif _image_generation_unavailable(detail):
+            message = _image_generation_unavailable_message()
+        raise RuntimeError(
+            message + (f" Ответ агента: {detail}" if detail else "")
+        )
+    if generated_path != output_path:
+        temporary_output = output_path.with_name(output_path.name + ".tmp")
+        if temporary_output.is_symlink():
+            raise RuntimeError("Временный файл результата не должен быть символической ссылкой")
+        temporary_output.unlink(missing_ok=True)
+        output_format = {
+            ".png": "PNG",
+            ".jpg": "JPEG",
+            ".jpeg": "JPEG",
+            ".webp": "WEBP",
+            ".gif": "GIF",
+        }.get(output_path.suffix.lower())
+        if output_format is None:
+            raise RuntimeError("Для результата изображения требуется известное расширение")
+        try:
+            with Image.open(generated_path) as image:
+                if image.width * image.height > MAX_IMAGE_PIXELS:
+                    raise ValueError("Слишком большое изображение")
+                image.seek(0)
+                image.load()
+                mode = "RGBA" if "A" in image.getbands() and output_format in {"PNG", "WEBP"} else "RGB"
+                image.convert(mode).save(temporary_output, format=output_format)
+            os.replace(temporary_output, output_path)
+            generated_path.unlink(missing_ok=True)
+        except (OSError, ValueError, Image.DecompressionBombError) as exc:
+            temporary_output.unlink(missing_ok=True)
+            _discard_image_candidates(output_candidates)
+            raise RuntimeError("OpenCode создал некорректное изображение") from exc
     try:
         with Image.open(output_path) as image:
             if image.width * image.height > MAX_IMAGE_PIXELS:
                 raise ValueError("Слишком большое изображение")
             image.verify()
     except (OSError, ValueError, Image.DecompressionBombError) as exc:
-        output_path.unlink(missing_ok=True)
+        _discard_image_candidates(output_candidates)
         raise RuntimeError("OpenCode создал некорректное изображение") from exc
     return output_path
+
+
+def _resolve_opencode_cli(executable: Optional[str] = None) -> str:
+    """Prefer the installed OpenCode Desktop CLI so client and service versions match."""
+    if executable:
+        return executable
+    configured = os.environ.get("OPENCODE_BIN")
+    if configured:
+        return configured
+
+    appdata = os.environ.get("APPDATA")
+    if appdata:
+        cli_root = Path(appdata) / "ai.opencode.desktop" / "cli"
+        desktop_clis = []
+        for candidate in cli_root.glob("*/opencode-cli.exe"):
+            match = re.match(r"^(\d+)\.(\d+)\.(\d+)(?:-|$)", candidate.parent.name)
+            if match and candidate.is_file():
+                version = tuple(int(part) for part in match.groups())
+                desktop_clis.append((version, candidate))
+        if desktop_clis:
+            return str(max(desktop_clis, key=lambda item: item[0])[1])
+
+    return shutil.which("opencode") or "opencode"
+
+
+def _image_generation_unavailable(detail: str) -> bool:
+    lowered = str(detail or "").casefold()
+    return any(
+        phrase in lowered
+        for phrase in (
+            "OpenCode не обнаружил подключённую модель для генерации изображений".casefold(),
+            "no image model is available",
+            'no tool named "gpt_imagegen"',
+            "gpt_imagegen is unavailable",
+            'no tool named "generate_image"',
+            'no tool named "experimental_image_generate"',
+            "инструмент генерации недоступен",
+        )
+    )
+
+
+def _image_auth_invalid(detail: str) -> bool:
+    lowered = str(detail or "").casefold()
+    return any(
+        phrase in lowered
+        for phrase in (
+            "invalid credential",
+            "invalid credentials",
+            "credential expired",
+            "token expired",
+            "chatgpt-token-sharing",
+        )
+    )
+
+
+def _image_balance_insufficient(detail: str) -> bool:
+    lowered = str(detail or "").casefold()
+    return any(
+        phrase in lowered
+        for phrase in (
+            "insufficient balance",
+            "pay-as-you-go",
+            "недостаточно средств на балансе opencode",
+        )
+    )
+
+
+def _image_auth_invalid_message() -> str:
+    return (
+        "Для `gpt_imagegen` требуется Codex OAuth. Подключите OpenAI командой "
+        "`opencode auth login openai --method chatgpt-headless`, завершите вход и повторите подготовку."
+    )
+
+
+def _image_balance_insufficient_message() -> str:
+    return (
+        "OpenCode вызвал hosted image-модель с pay-as-you-go вместо `gpt_imagegen`. "
+        "Elementary настроен на генерацию через Codex OAuth; проверьте загрузку проектного агента. "
+        "Пополнять баланс для этого сценария не нужно."
+    )
+
+
+def _image_generation_unavailable_message() -> str:
+    return (
+        "OpenCode не обнаружил инструмент `gpt_imagegen`: проверьте глобальную установку и загрузку "
+        "плагина `opencode-gpt-imagegen`."
+    )
+
+
+def _discard_image_candidates(candidates: tuple[Path, ...]) -> None:
+    for candidate in candidates:
+        if candidate.is_symlink():
+            continue
+        try:
+            candidate.unlink(missing_ok=True)
+        except OSError:
+            pass
 
 
 def _font(size: int) -> ImageFont.FreeTypeFont | ImageFont.ImageFont:

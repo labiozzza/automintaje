@@ -5,6 +5,7 @@ import json
 import sqlite3
 import tempfile
 import unittest
+from contextlib import closing
 from datetime import datetime, timedelta, timezone
 from pathlib import Path
 from unittest import mock
@@ -254,7 +255,7 @@ class PublicationQueueStoreTests(unittest.TestCase):
             target_ids=["instagram_trial", "instagram_trial_mirrored", "instagram_feed"],
             display_title="Legacy grouped entry", instagram_caption="caption", now=fixed_time(),
         )
-        with sqlite3.connect(str(self.db_path)) as connection:
+        with closing(sqlite3.connect(str(self.db_path))) as connection:
             connection.execute(
                 "UPDATE publication_queue SET target_ids_json = ?, request_id = ? WHERE id = ?",
                 (json.dumps(["instagram_trial", "instagram_trial_mirrored", "instagram_feed"]),
@@ -285,7 +286,7 @@ class PublicationQueueStoreTests(unittest.TestCase):
                 job_id="order-job", platform="instagram", target_ids=[target],
                 display_title=target, now=now,
             )
-        with sqlite3.connect(str(self.db_path)) as connection:
+        with closing(sqlite3.connect(str(self.db_path))) as connection:
             connection.execute("DELETE FROM publication_metadata WHERE key = 'target_order_v1'")
             connection.execute(
                 "UPDATE publication_queue SET created_at = ? WHERE job_id = ?",
@@ -300,7 +301,7 @@ class PublicationQueueStoreTests(unittest.TestCase):
 
     def test_resume_queue_clears_migration_pause(self):
         self.enqueue("resume-1", "instagram", fixed_time())
-        with sqlite3.connect(str(self.db_path)) as connection:
+        with closing(sqlite3.connect(str(self.db_path))) as connection:
             connection.execute("UPDATE publication_control SET paused = 1, pause_reason = 'review' WHERE id = 1")
             connection.commit()
 
@@ -312,7 +313,7 @@ class PublicationQueueStoreTests(unittest.TestCase):
     def test_old_cancelled_rows_are_purged_once_during_migration(self):
         item = self.enqueue("cancelled-legacy", "instagram", fixed_time())
         publication_queue.set_status(item["id"], "cancelled", "Отменено пользователем")
-        with sqlite3.connect(str(self.db_path)) as connection:
+        with closing(sqlite3.connect(str(self.db_path))) as connection:
             connection.execute(
                 "DELETE FROM publication_metadata WHERE key = 'cancelled_rows_removed_v1'"
             )
@@ -538,7 +539,7 @@ class PublicationQueueApiTests(unittest.TestCase):
             request_id="pause-request", job_id=self.job_id, platform="instagram",
             target_ids=["instagram_trial"], display_title="Paused row", now=fixed_time(),
         )
-        with sqlite3.connect(str(self.db_path)) as connection:
+        with closing(sqlite3.connect(str(self.db_path))) as connection:
             connection.execute(
                 "UPDATE publication_control SET paused = 1, pause_reason = 'review' WHERE id = 1"
             )

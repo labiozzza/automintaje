@@ -86,6 +86,35 @@ class PhotoDirectorTests(unittest.TestCase):
                 '[]', '1\n00:00:01,000 --> 00:00:02,000\nПривет', 10, 1080,1920)
         self.assertEqual(result['inserts'], [])
 
+    def test_trimmed_timeline_maps_transcript_and_splits_insert_at_removed_pause(self):
+        response = {'inserts': [
+            {'photo_index': 0, 'start': 1.5, 'end': 2.5,
+             'normal': {'x': .7, 'y': .3, 'size': 300},
+             'mirrored': {'x': .3, 'y': .3, 'size': 300},
+             'transition': {'in': {'type': 'fade', 'duration': .2},
+                            'out': {'type': 'fade', 'duration': .2}},
+             'reason': 'Речь о фото'}]}
+        timeline = [
+            {'source_start': 0, 'source_end': 2, 'timeline_start': 0, 'timeline_end': 2},
+            {'source_start': 5, 'source_end': 10, 'timeline_start': 2, 'timeline_end': 7},
+        ]
+        with mock.patch.object(photo_director.opencode_client, 'ask_json', return_value=response) as model:
+            result = photo_director.plan_photo_inserts(
+                [('photo.jpg', jpg())], [jpg()],
+                '[{"start":1.5,"end":5.5,"text":"Речь о фото"}]',
+                '', 10, 1080, 1920, timeline_segments=timeline)
+
+        self.assertEqual([(item['start'], item['end']) for item in result['inserts']],
+                         [(1.5, 2.0), (5.0, 5.5)])
+        self.assertEqual(result['inserts'][0]['transition']['in']['type'], 'fade')
+        self.assertEqual(result['inserts'][0]['transition']['out']['type'], 'none')
+        self.assertEqual(result['inserts'][1]['transition']['in']['type'], 'none')
+        self.assertEqual(result['inserts'][1]['transition']['out']['type'], 'fade')
+        prompt = model.call_args.args[0]
+        self.assertIn('таймлайну после удаления пауз', prompt)
+        self.assertIn('"start": 2.0', prompt)
+        self.assertIn('продолжительность 7.00 c', prompt)
+
 
 if __name__ == '__main__':
     unittest.main()

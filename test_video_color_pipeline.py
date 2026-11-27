@@ -175,6 +175,22 @@ class VideoColorPipelineTests(unittest.TestCase):
         self.assertIn("out_color_matrix=bt709", raw_bgr_to_yuv_filter(unknown))
         self.assertIn("in_color_matrix=bt709", raw_bgr_decoder_filter(unknown))
 
+    # Regression: ISSUE-003 — FFmpeg scale rejects the BT470BG matrix name.
+    # Found by /qa on 2026-11-22
+    # Report: .gstack/tmp/qa-reports/run-20261121T185220Z/qa-report-montage-2026-11-22.md
+    def test_bt470bg_matrix_uses_supported_sd_scale_alias(self):
+        profile = {
+            "width": 640,
+            "height": 360,
+            "matrix": "bt470bg",
+            "range": "tv",
+            "pixel_format": "yuv420p",
+            "hdr": False,
+        }
+        filter_value = raw_bgr_to_yuv_filter(profile)
+        self.assertIn("out_color_matrix=smpte170m", filter_value)
+        self.assertNotIn("out_color_matrix=bt470bg", filter_value)
+
     def test_probe_preserves_hdr_side_data(self):
         payload = {
             "streams": [{

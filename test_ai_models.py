@@ -5,6 +5,7 @@ model-list cache, and model passthrough into the opencode CLI for cover
 titles (the same `_run_opencode` gate serves montage configs via env).
 Run: python3.9 -m unittest test_ai_models
 """
+import asyncio
 import json
 import tempfile
 import unittest
@@ -100,6 +101,12 @@ class MontageAiModelsCacheTests(unittest.TestCase):
             app_module.subprocess, "run", side_effect=app_module.subprocess.TimeoutExpired("opencode", 15)
         ):
             self.assertEqual(app_module.montage_ai_models(), [])
+
+    def test_ai_models_api_defaults_to_gpt6_luna(self):
+        with mock.patch.dict(app_module.os.environ, {}, clear=True), \
+             mock.patch.object(app_module, "montage_ai_models", return_value=[]):
+            result = asyncio.run(app_module.ai_models_list())
+        self.assertEqual(result["default"], "openrouter/openai/gpt-6-luna")
 
 
 class RunOpencodeModelParamTests(unittest.TestCase):

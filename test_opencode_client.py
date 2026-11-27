@@ -1,3 +1,4 @@
+import io
 import json
 import os
 import stat
@@ -14,6 +15,11 @@ from montage import opencode_client as oc
 
 FAKE_CLI = r'''
 import json, sys, subprocess, time
+
+if hasattr(sys.stdout, "reconfigure"):
+    sys.stdout.reconfigure(encoding="utf-8")
+if hasattr(sys.stderr, "reconfigure"):
+    sys.stderr.reconfigure(encoding="utf-8")
 
 def emit(obj):
     sys.stdout.write(json.dumps(obj, ensure_ascii=False) + "\n")
@@ -88,9 +94,13 @@ class FakeOpenCodeTests(unittest.TestCase):
     @classmethod
     def setUpClass(cls):
         cls._tmp = tempfile.TemporaryDirectory()
-        cls.bin = Path(cls._tmp.name) / "fake_opencode"
-        cls.bin.write_text("#!" + sys.executable + "\n" + FAKE_CLI, encoding="utf-8")
-        cls.bin.chmod(cls.bin.stat().st_mode | stat.S_IEXEC)
+        if os.name == "nt":
+            cls.bin = Path(cls._tmp.name) / "fake_opencode.py"
+            cls.bin.write_text(FAKE_CLI, encoding="utf-8")
+        else:
+            cls.bin = Path(cls._tmp.name) / "fake_opencode"
+            cls.bin.write_text("#!" + sys.executable + "\n" + FAKE_CLI, encoding="utf-8")
+            cls.bin.chmod(cls.bin.stat().st_mode | stat.S_IEXEC)
 
     @classmethod
     def tearDownClass(cls):
@@ -98,7 +108,141 @@ class FakeOpenCodeTests(unittest.TestCase):
 
     def _ask(self, mode, **kwargs):
         with mock.patch.dict(os.environ, {"OPENCODE_BIN": str(self.bin)}):
-            return oc.ask_json("prompt", model="fake:" + mode, **kwargs)
+            if os.name != "nt":
+                return oc.ask_json("prompt", model="fake:" + mode, **kwargs)
+
+            # Windows cannot execute the POSIX-style fake CLI directly. Adapt
+            # only this fixture to Python while keeping the production call
+            # argument list and process behavior under test.
+            original_popen = oc.subprocess.Popen
+
+            def launch_fake(command, *args, **popen_kwargs):
+                command = list(command)
+                if command and command[0] == str(self.bin):
+                    command = [sys.executable, str(self.bin)] + command[1:]
+                return original_popen(command, *args, **popen_kwargs)
+
+            with mock.patch.object(oc.subprocess, "Popen", side_effect=launch_fake):
+                return oc.ask_json("prompt", model="fake:" + mode, **kwargs)
+
+    def test_resolves_opencode_from_path_when_no_override(self):
+        completed = {
+            "returncode": 0,
+            "text": '{"inserts":[]}',
+            "raw": "",
+            "stderr": "",
+            "cli_error": "",
+            "cli_retryable": True,
+            "events": 1,
+        }
+        with mock.patch.dict(os.environ, {"OPENCODE_BIN": ""}):
+            with mock.patch.object(oc.shutil, "which", return_value="resolved-opencode.cmd"):
+                with mock.patch.object(oc, "_run_attempt", return_value=completed) as run_attempt:
+                    result = oc.ask_json("prompt", model="fake:success", retries=0)
+
+        self.assertEqual(result, {"inserts": []})
+        self.assertEqual(run_attempt.call_args.args[1], "resolved-opencode.cmd")
+
+    def test_missing_executable_is_reported_as_non_retryable_cli_error(self):
+        missing = Path(self._tmp.name) / "missing-opencode.exe"
+        with mock.patch.dict(os.environ, {"OPENCODE_BIN": str(missing)}):
+            with self.assertRaises(oc.CliError) as raised:
+                oc.ask_json("prompt", model="fake:success", retries=1)
+
+        self.assertFalse(raised.exception.retryable)
+
+    def test_system_root_is_passed_to_bun_cli_environment(self):
+        completed = {
+            "returncode": 0,
+            "text": '{"inserts":[]}',
+            "raw": "",
+            "stderr": "",
+            "cli_error": "",
+            "cli_retryable": True,
+            "events": 1,
+        }
+        with mock.patch.dict(
+            os.environ,
+            {"OPENCODE_BIN": "opencode.cmd", "SystemRoot": r"C:\Windows"},
+        ):
+            with mock.patch.object(oc, "_run_attempt", return_value=completed) as run_attempt:
+                oc.ask_json("prompt", model="fake:success", retries=0)
+
+        child_env = run_attempt.call_args.args[3]
+        child_system_root = next(
+            (value for key, value in child_env.items() if key.upper() == "SYSTEMROOT"),
+            None,
+        )
+        self.assertEqual(child_system_root, r"C:\Windows")
+
+    def test_temporary_directory_retries_transient_cleanup_lock(self):
+        real_temporary_directory = tempfile.TemporaryDirectory
+        created = []
+
+        class LockedOnceTemporaryDirectory:
+            def __init__(self, prefix):
+                self.inner = real_temporary_directory(prefix=prefix)
+                self.name = self.inner.name
+                self.cleanup_calls = 0
+                created.append(self)
+
+            def cleanup(self):
+                self.cleanup_calls += 1
+                if self.cleanup_calls == 1:
+                    raise PermissionError("directory is temporarily locked")
+                self.inner.cleanup()
+
+        with mock.patch.object(
+            oc.tempfile, "TemporaryDirectory", LockedOnceTemporaryDirectory
+        ):
+            with oc._temporary_directory("test-opencode-") as temporary:
+                self.assertTrue(Path(temporary).is_dir())
+
+        self.assertEqual(created[0].cleanup_calls, 2)
+        self.assertFalse(Path(temporary).exists())
+
+    def test_run_command_uses_supported_flags_without_private_server(self):
+        proc = mock.Mock()
+        proc.poll.return_value = 0
+        proc.returncode = 0
+        proc.stdout = io.BytesIO(
+            b'{"type":"text","part":{"text":"{\\"inserts\\": []}"}}\n'
+        )
+        proc.stderr = io.BytesIO(b"")
+        with mock.patch.dict(os.environ, {"OPENCODE_BIN": "opencode.cmd"}):
+            with mock.patch.object(oc.subprocess, "Popen", return_value=proc) as popen:
+                result = oc.ask_json("prompt", model="fake:success", retries=0)
+
+        self.assertEqual(result, {"inserts": []})
+        command = popen.call_args.args[0]
+        self.assertNotIn("--pure", command)
+        self.assertNotIn("--standalone", command)
+        self.assertEqual(command[1], "run")
+
+    def test_structured_cli_error_is_preserved_on_nonzero_exit(self):
+        events = []
+        result = {
+            "returncode": 1,
+            "text": "",
+            "raw": "",
+            "stderr": "",
+            "cli_error": "Provider rejected request: detailed cause",
+            "cli_retryable": False,
+            "events": 1,
+        }
+        with mock.patch.dict(os.environ, {"OPENCODE_BIN": "opencode.cmd"}):
+            with mock.patch.object(oc, "_run_attempt", return_value=result):
+                with self.assertRaises(oc.CliError) as raised:
+                    oc.ask_json(
+                        "prompt", model="fake:failure", retries=1,
+                        progress_callback=events.append,
+                    )
+
+        self.assertIn("detailed cause", str(raised.exception))
+        self.assertFalse(raised.exception.retryable)
+        self.assertEqual(
+            [event["event"] for event in events].count("attempt_started"), 1
+        )
 
     def test_fast_success_emits_ordered_progress(self):
         events = []

@@ -1,4 +1,7 @@
 instagram-media/
+.venv/
+.playwright-mcp/
+elementary-gpt-imagegen-result.png
 __pycache__/
 montage_work/
 *.pyc

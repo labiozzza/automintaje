@@ -120,7 +120,7 @@ def is_bt709_sdr(profile: dict[str, Any]) -> bool:
 def _scale_matrix(profile: dict[str, Any]) -> tuple[str, bool]:
     matrix = _norm(profile.get("matrix"))
     aliases = {
-        "bt709": "bt709", "smpte170m": "smpte170m", "bt470bg": "bt470bg",
+        "bt709": "bt709", "smpte170m": "smpte170m", "bt470bg": "smpte170m",
         "bt2020nc": "bt2020", "bt2020c": "bt2020", "fcc": "fcc",
         "smpte240m": "smpte240m",
     }

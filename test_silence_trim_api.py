@@ -66,7 +66,7 @@ class SilenceAnalysisApiTests(unittest.TestCase):
             app_module.SILENCE_ANALYSIS_DIR = current
             original_kill = os.kill
             try:
-                with mock.patch.object(app_module.os, "kill", side_effect=lambda pid, sig: None if pid == fake_pid else original_kill(pid, sig)):
+                with mock.patch.object(app_module, "process_is_alive", side_effect=lambda pid: pid == fake_pid):
                     with TestClient(app_module.app):
                         pass
                 self.assertTrue((other_worker / "snapshot.bin").is_file())
@@ -152,11 +152,11 @@ class SilenceAnalysisApiTests(unittest.TestCase):
         body = response.json()
         self.assertTrue(body["audio_available"])
         self.assertEqual(body["envelope_dbfs_x100"], [-602, -12000])
-        session = app_module._SILENCE_SESSIONS[body["analysis_id"]]
-        source = Path(session["source_path"])
+        analysis_state = app_module._SILENCE_SESSIONS[body["analysis_id"]]
+        source = Path(analysis_state["source_path"])
         self.assertEqual(source.read_bytes(), b"source bytes")
-        self.assertEqual(session["source_sha256"], app_module._file_sha256(str(source)))
-        self.assertEqual(session["status"], "ready")
+        self.assertEqual(analysis_state["source_sha256"], app_module._file_sha256(str(source)))
+        self.assertEqual(analysis_state["status"], "ready")
 
     @unittest.skipUnless(shutil.which("ffmpeg") and shutil.which("ffprobe"), "ffmpeg/ffprobe required")
     def test_real_short_upload_runs_probe_and_streaming_decode(self):
@@ -239,10 +239,10 @@ class SilenceAnalysisApiTests(unittest.TestCase):
                     json={"project_id": "p_test"},
                 )
             self.assertEqual(response.status_code, 200, response.text)
-            session = app_module._SILENCE_SESSIONS[response.json()["analysis_id"]]
-            self.assertEqual(session["project_id"], "p_test")
-            self.assertNotEqual(Path(session["source_path"]).resolve(), project_video.resolve())
-            self.assertEqual(Path(session["source_path"]).read_bytes(), project_video.read_bytes())
+            analysis_state = app_module._SILENCE_SESSIONS[response.json()["analysis_id"]]
+            self.assertEqual(analysis_state["project_id"], "p_test")
+            self.assertNotEqual(Path(analysis_state["source_path"]).resolve(), project_video.resolve())
+            self.assertEqual(Path(analysis_state["source_path"]).read_bytes(), project_video.read_bytes())
         finally:
             app_module.PROJECTS.clear()
             app_module.PROJECTS.update(old_projects)
