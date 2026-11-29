@@ -350,6 +350,20 @@ def _read_stderr(stream: Any, state: dict[str, Any], lock: threading.Lock) -> No
         pass
 
 
+def _write_stdin(stream: Any, prompt: str) -> None:
+    """Send the prompt over stdin so Windows command-line limits do not apply."""
+    if stream is None:
+        return
+    try:
+        stream.write(prompt.encode("utf-8"))
+    except (BrokenPipeError, OSError, UnicodeError, ValueError):
+        # The CLI may exit before consuming stdin; its process result carries
+        # the useful error in that case.
+        pass
+    finally:
+        _safe_close(stream)
+
+
 def _run_attempt(
     prompt: str,
     executable: str,
@@ -371,9 +385,10 @@ def _run_attempt(
         try:
             proc = subprocess.Popen(
                 [executable, "run", "-m", model, "--format", "json"]
-                + [arg for file in attachments for arg in ("--file", str(file))] + [prompt],
+                + [arg for file in attachments for arg in ("--file", str(file))],
                 cwd=Path(temporary),
                 env=allowed_env,
+                stdin=subprocess.PIPE,
                 stdout=subprocess.PIPE,
                 stderr=subprocess.PIPE,
                 **({"start_new_session": True} if os.name != "nt" else {}),
@@ -399,8 +414,12 @@ def _run_attempt(
             threading.Thread(target=_read_stdout, args=(proc.stdout, state, lock), daemon=True),
             threading.Thread(target=_read_stderr, args=(proc.stderr, state, lock), daemon=True),
         ]
+        prompt_writer = threading.Thread(
+            target=_write_stdin, args=(proc.stdin, prompt), daemon=True,
+        )
         for reader in readers:
             reader.start()
+        prompt_writer.start()
         start = time.monotonic()
         last_report = start
         last_count = 0
@@ -435,6 +454,8 @@ def _run_attempt(
         finally:
             if timeout is not None:
                 _terminate_tree(proc)
+            prompt_writer.join(timeout=5)
+            _safe_close(proc.stdin)
             _unregister_proc(proc)
             for reader in readers:
                 reader.join(timeout=5)

@@ -1,7 +1,9 @@
+import hashlib
 import io
 import json
 import os
 import stat
+import subprocess
 import sys
 import tempfile
 import threading
@@ -14,7 +16,7 @@ from montage import opencode_client as oc
 
 
 FAKE_CLI = r'''
-import json, sys, subprocess, time
+import hashlib, json, sys, subprocess, time
 
 if hasattr(sys.stdout, "reconfigure"):
     sys.stdout.reconfigure(encoding="utf-8")
@@ -31,6 +33,7 @@ def text(value):
 RESULT = {"suggestions": [{"text": "тезис", "start": 0.0, "end": 1.0}]}
 
 args = sys.argv[1:]
+prompt = sys.stdin.buffer.read().decode("utf-8")
 model = "fake:success"
 for i, a in enumerate(args):
     if a == "-m" and i + 1 < len(args):
@@ -83,6 +86,12 @@ elif mode == "child":
     except Exception:
         pass
     time.sleep(30)
+elif mode == "stdin":
+    text(json.dumps({
+        "prompt_length": len(prompt),
+        "prompt_tail": prompt[-24:],
+        "prompt_sha256": hashlib.sha256(prompt.encode("utf-8")).hexdigest(),
+    }, ensure_ascii=False))
 else:
     text(json.dumps(RESULT, ensure_ascii=False))
 
@@ -106,24 +115,21 @@ class FakeOpenCodeTests(unittest.TestCase):
     def tearDownClass(cls):
         cls._tmp.cleanup()
 
-    def _ask(self, mode, **kwargs):
+    def _ask(self, mode, *, prompt="prompt", command_observer=None, **kwargs):
         with mock.patch.dict(os.environ, {"OPENCODE_BIN": str(self.bin)}):
-            if os.name != "nt":
-                return oc.ask_json("prompt", model="fake:" + mode, **kwargs)
-
-            # Windows cannot execute the POSIX-style fake CLI directly. Adapt
-            # only this fixture to Python while keeping the production call
-            # argument list and process behavior under test.
             original_popen = oc.subprocess.Popen
 
             def launch_fake(command, *args, **popen_kwargs):
                 command = list(command)
-                if command and command[0] == str(self.bin):
+                if os.name == "nt" and command and command[0] == str(self.bin):
                     command = [sys.executable, str(self.bin)] + command[1:]
+                if command_observer is not None:
+                    command_observer.append(command)
+                popen_kwargs.setdefault("stdin", subprocess.DEVNULL)
                 return original_popen(command, *args, **popen_kwargs)
 
             with mock.patch.object(oc.subprocess, "Popen", side_effect=launch_fake):
-                return oc.ask_json("prompt", model="fake:" + mode, **kwargs)
+                return oc.ask_json(prompt, model="fake:" + mode, **kwargs)
 
     def test_resolves_opencode_from_path_when_no_override(self):
         completed = {
@@ -252,6 +258,23 @@ class FakeOpenCodeTests(unittest.TestCase):
             [event["event"] for event in events],
             ["attempt_started", "response_received", "response_parsed"],
         )
+
+    def test_long_prompt_is_sent_via_stdin_not_process_arguments(self):
+        prompt = "я" * 40_000
+        commands = []
+
+        result = self._ask(
+            "stdin", prompt=prompt, command_observer=commands, retries=0,
+        )
+
+        self.assertEqual(result, {
+            "prompt_length": len(prompt),
+            "prompt_tail": prompt[-24:],
+            "prompt_sha256": hashlib.sha256(prompt.encode("utf-8")).hexdigest(),
+        })
+        self.assertEqual(len(commands), 1)
+        self.assertNotIn(prompt, commands[0])
+        self.assertLess(sum(len(arg) + 1 for arg in commands[0]), 32_767)
 
     def test_markdown_fenced_json_is_parsed(self):
         result = self._ask("fenced")
