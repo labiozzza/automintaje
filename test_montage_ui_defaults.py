@@ -36,6 +36,18 @@ class MontageUiDefaultTests(unittest.TestCase):
         self.assertIn("data.append('silence_analysis_id', silenceAnalysisId)", script)
         self.assertIn("data.append('silence_cuts_json'", script)
 
+    def test_camera_tracking_dropdown_supports_multiple_face_features(self):
+        html = (ROOT / "templates" / "index.html").read_text(encoding="utf-8")
+        for feature in ("eyes", "nose", "mouth"):
+            with self.subTest(feature=feature):
+                self.assertIn(f'data-camera-track="{feature}"', html)
+        self.assertIn('<details class="camera-feature-select" id="cameraTrackingSelect">', html)
+        self.assertIn('id="cameraTrackingSettings"', html)
+        self.assertIn(
+            "form.append('camera_tracking_features', JSON.stringify(cameraTrackingFeatures))",
+            html,
+        )
+
 
 if __name__ == "__main__":
     unittest.main()

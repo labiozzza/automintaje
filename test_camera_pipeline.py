@@ -17,6 +17,10 @@ from montage import engine as engine_module
 from montage.apply_face_zoom_v5 import build_interpolated_series
 from montage.camera_trajectory import CameraSettings
 from montage.progress_tracker import montage_plan
+from montage.camera_features import (
+    combine_feature_centers,
+    normalize_camera_tracking_features,
+)
 
 
 def resolve(options):
@@ -95,6 +99,34 @@ class ResolveCameraTests(unittest.TestCase):
         self.assertEqual(clamped["follow_strength"], 1.0)
         self.assertEqual(clamped["min_zoom"], 1.25)
 
+    def test_tracking_features_default_and_validation(self):
+        self.assertEqual(normalize_camera_tracking_features(""), ["eyes"])
+        self.assertEqual(
+            normalize_camera_tracking_features('["nose","mouth","nose"]'),
+            ["nose", "mouth"],
+        )
+        self.assertEqual(
+            resolve({"camera_mode": "hold", "camera_tracking_features": ["nose", "mouth"]})
+            ["camera"]["tracking_features"],
+            ["nose", "mouth"],
+        )
+        with self.assertRaises(ValueError):
+            normalize_camera_tracking_features("[]")
+        with self.assertRaises(ValueError):
+            normalize_camera_tracking_features(["body"])
+
+    def test_selected_features_are_averaged_equally(self):
+        anchor = combine_feature_centers(
+            {
+                "eyes": {"x": 0.4, "y": 0.3},
+                "nose": {"x": 0.5, "y": 0.45},
+                "mouth": {"x": 0.6, "y": 0.6},
+            },
+            ["eyes", "mouth"],
+        )
+        self.assertAlmostEqual(anchor["x"], 0.5)
+        self.assertAlmostEqual(anchor["y"], 0.45)
+
 
 class PlanStageTests(unittest.TestCase):
     def keys(self, options):
@@ -123,6 +155,14 @@ class RendererWiringTests(unittest.TestCase):
         self.assertEqual(len(xs), 90)
         self.assertAlmostEqual(xs[-1], 0.65, places=2)
         self.assertTrue(all(z >= 1.0 for z in zs))
+
+    def test_hold_prefers_selected_feature_anchor(self):
+        data = fake_tracking([(0.3, 0.3)] * 10)
+        for item in data["camera_targets"]:
+            item["tracking_anchor"] = {"x": 0.7, "y": 0.5}
+        xs, ys, _ = series(data, CameraSettings(mode="hold"))
+        self.assertAlmostEqual(xs[-1], 0.7, places=2)
+        self.assertAlmostEqual(ys[-1], 0.5, places=2)
 
     def test_off_mode_ignores_eyes(self):
         eyes = [(0.2, 0.2)] * 30
@@ -235,6 +275,9 @@ class SignatureTests(unittest.TestCase):
                             app_module._montage_signature(changed))
         self.assertNotEqual(app_module._montage_signature(base),
                             app_module._montage_signature(changed_zoom_rate))
+        changed_features = dict(base, camera_tracking_features=["nose"])
+        self.assertNotEqual(app_module._montage_signature(base),
+                            app_module._montage_signature(changed_features))
 
     def test_validators(self):
         import app as app_module
@@ -246,6 +289,12 @@ class SignatureTests(unittest.TestCase):
         self.assertEqual(app_module._validate_camera_mode(""), "off")
         with self.assertRaises(HTTPException):
             app_module._validate_camera_mode("dolly")
+        self.assertEqual(
+            app_module._validate_camera_tracking_features('["eyes","nose"]'),
+            ["eyes", "nose"],
+        )
+        with self.assertRaises(HTTPException):
+            app_module._validate_camera_tracking_features("[]")
         self.assertAlmostEqual(
             app_module._validate_float_range("30", 0.0, 100.0, 30.0, "x"), 30.0)
         with self.assertRaises(HTTPException):

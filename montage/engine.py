@@ -19,6 +19,10 @@ from types import ModuleType
 from typing import Any, Callable
 
 from .audio_censor import build_volume_filter, find_mute_intervals, needs_word_alignment
+from .camera_features import (
+    DEFAULT_CAMERA_TRACKING_FEATURES,
+    normalize_camera_tracking_features,
+)
 from .color_pipeline import (
     bt709_sdr_profile,
     encoder_color_args,
@@ -523,6 +527,13 @@ def resolve_camera_options(options: dict[str, Any]) -> dict[str, Any]:
         mode = str(raw_mode).lower()
     if mode not in CAMERA_MODES:
         mode = "off"
+    try:
+        tracking_features = normalize_camera_tracking_features(
+            options.get("camera_tracking_features"),
+            allow_empty=mode == "off",
+        )
+    except ValueError:
+        tracking_features = list(DEFAULT_CAMERA_TRACKING_FEATURES)
 
     def _num(key: str, default: float, low: float, high: float) -> float:
         try:
@@ -540,6 +551,7 @@ def resolve_camera_options(options: dict[str, Any]) -> dict[str, Any]:
         "min_zoom": _num("min_zoom", 1.12, 1.05, 1.25),
         "max_speed": _num("cam_max_speed", 0.35, 0.0, 2.0),
         "wobble": bool(options.get("camera_wobble", False)),
+        "tracking_features": tracking_features,
     }
     return {
         "camera": camera,
@@ -1295,7 +1307,7 @@ def render_montage(
     _done("configs", "Конфиги готовы")
 
     if do_track:
-        _start("faces", "Анализ лиц и глаз (MediaPipe)...")
+        _start("faces", "Анализ лица и выбранных точек (MediaPipe)...")
         if not face_model_ready():
             raise RuntimeError("Модель face_landmarker.task не найдена — она скачивается один раз при наличии интернета")
         cmd = [
@@ -1307,6 +1319,7 @@ def render_montage(
             "--sample-step", "3",
             "--roi-mode", "upper",
             "--roi-upscale", "2.5",
+            "--tracking-features", ",".join(camera_cfg["tracking_features"]),
         ]
         last_line: list[str] = ["Анализ лиц..."]
         code = run_cmd(cmd, cwd=workdir, log_path=workdir / "tracking.log", job_id=job_id,
@@ -1314,7 +1327,7 @@ def render_montage(
         if code != 0:
             raise RuntimeError("Анализ лиц не удался")
         ensure_tracking_has_anchors(tracking_path)
-        _done("faces", "Анализ лиц завершён")
+        _done("faces", "Анализ лица и выбранных точек завершён")
     elif do_zoom:
         # Zoom without face tracking: the renderer still needs a tracking
         # file, so write static center anchors without MediaPipe.
@@ -1707,7 +1720,8 @@ def render_montage(
         "face_tracking": camera_cfg["mode"] != "off",
         "camera_mode": camera_cfg["mode"],
         "camera": {key: camera_cfg[key] for key in
-                   ("mode", "follow_strength", "lag_seconds", "min_zoom", "wobble")},
+                   ("mode", "follow_strength", "lag_seconds", "min_zoom", "wobble",
+                    "tracking_features")},
         "autozoom": options.get("autozoom", False),
         "zoom_stage": do_zoom,
         "mirror_horizontal": do_mirror,

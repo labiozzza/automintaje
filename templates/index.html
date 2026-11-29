@@ -235,6 +235,57 @@ h1 {
   letter-spacing: 0.5px;
 }
 
+.camera-feature-select {
+  position: relative;
+  width: min(100%, 380px);
+  margin-top: 8px;
+}
+.camera-feature-select > summary {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 12px;
+  min-height: 40px;
+  box-sizing: border-box;
+  padding: 9px 12px;
+  border: 1px solid var(--border);
+  border-radius: 8px;
+  background: var(--surface2);
+  color: var(--text);
+  font-size: 14px;
+  cursor: pointer;
+  list-style: none;
+}
+.camera-feature-select > summary::-webkit-details-marker { display: none; }
+.camera-feature-select > summary::after { content: '▾'; color: var(--text2); }
+.camera-feature-select[open] > summary { border-color: var(--accent); border-radius: 8px 8px 0 0; }
+.camera-feature-options {
+  position: absolute;
+  z-index: 20;
+  top: calc(100% - 1px);
+  left: 0;
+  right: 0;
+  display: grid;
+  gap: 2px;
+  padding: 6px;
+  border: 1px solid var(--accent);
+  border-radius: 0 0 8px 8px;
+  background: var(--surface);
+  box-shadow: 0 12px 28px rgba(0,0,0,.35);
+}
+.camera-feature-option {
+  display: flex;
+  align-items: center;
+  gap: 9px;
+  padding: 8px;
+  border-radius: 6px;
+  color: var(--text);
+  font-size: 13px;
+  cursor: pointer;
+}
+.camera-feature-option:hover { background: var(--surface2); }
+.camera-feature-option input { accent-color: var(--accent); }
+
 select, input[type="number"] {
   width: 100%;
   padding: 10px 12px;
@@ -1590,8 +1641,20 @@ input[type="file"]::file-selector-button:hover { border-color:var(--accent); }
           <div class="toggle-label">Управление камерой</div>
           <div class="toggle-desc" style="margin-bottom:8px">Как виртуальная камера работает с лицом в кадре</div>
           <label class="publish-target"><input type="radio" name="cameraMode" value="off" checked onchange="updateCameraModeUI()"> Выключено — исходное кадрирование</label>
-          <label class="publish-target"><input type="radio" name="cameraMode" value="hold" onchange="updateCameraModeUI()"> Удержание глаз — камера держит глаза в точке 0.50 × 0.42</label>
-          <label class="publish-target"><input type="radio" name="cameraMode" value="live" onchange="updateCameraModeUI()"> Живая камера — плавно догоняет движения головы</label>
+          <label class="publish-target"><input type="radio" name="cameraMode" value="hold" onchange="updateCameraModeUI()"> Удержание — выбранные точки остаются в заданной области кадра</label>
+          <label class="publish-target"><input type="radio" name="cameraMode" value="live" onchange="updateCameraModeUI()"> Живая камера — плавно догоняет выбранные точки</label>
+          <div id="cameraTrackingSettings" style="display:none;margin:12px 0 0 24px">
+            <div class="toggle-label">Камера следит за</div>
+            <details class="camera-feature-select" id="cameraTrackingSelect">
+              <summary id="cameraTrackingSummary">Глаза</summary>
+              <div class="camera-feature-options" role="group" aria-label="Точки лица для отслеживания">
+                <label class="camera-feature-option"><input type="checkbox" data-camera-track="eyes" checked onchange="updateCameraTrackingSummary(); updateAutozoomDependencyNote()"> Глаза</label>
+                <label class="camera-feature-option"><input type="checkbox" data-camera-track="nose" onchange="updateCameraTrackingSummary(); updateAutozoomDependencyNote()"> Нос</label>
+                <label class="camera-feature-option"><input type="checkbox" data-camera-track="mouth" onchange="updateCameraTrackingSummary(); updateAutozoomDependencyNote()"> Рот (губы)</label>
+              </div>
+            </details>
+            <div class="toggle-desc">Можно отметить несколько точек. Камера будет следить за их общим центром.</div>
+          </div>
           <div id="liveCameraSettings" style="display:none;margin:10px 0 0 24px;font-size:13px">
             <label style="display:block;margin-bottom:8px">Сила следования: <span id="followStrengthVal">30%</span><br>
               <input type="range" id="followStrength" min="0" max="100" value="30" style="width:100%"
@@ -4706,9 +4769,29 @@ function selectedCameraMode() {
   return checked ? checked.value : 'off';
 }
 
+function selectedCameraTrackingFeatures() {
+  return [...document.querySelectorAll('[data-camera-track]:checked')]
+    .map(input => input.dataset.cameraTrack);
+}
+
+function updateCameraTrackingSummary() {
+  const summary = document.getElementById('cameraTrackingSummary');
+  if (!summary) return;
+  const labels = {eyes:'Глаза', nose:'Нос', mouth:'Рот (губы)'};
+  const selected = selectedCameraTrackingFeatures().map(feature => labels[feature] || feature);
+  summary.textContent = selected.length ? selected.join(', ') : 'Выберите точки';
+  summary.setAttribute('aria-label', selected.length
+    ? 'Камера следит за: ' + selected.join(', ')
+    : 'Выберите точки лица для отслеживания');
+}
+
 function updateCameraModeUI() {
-  const live = selectedCameraMode() === 'live';
+  const mode = selectedCameraMode();
+  const live = mode === 'live';
+  const tracking = document.getElementById('cameraTrackingSettings');
+  if (tracking) tracking.style.display = mode === 'off' ? 'none' : '';
   document.getElementById('liveCameraSettings').style.display = live ? '' : 'none';
+  updateCameraTrackingSummary();
   updateAutozoomDependencyNote();
 }
 
@@ -4720,12 +4803,16 @@ function updateAutozoomDependencyNote() {
   const zoomOn = !!(zoom && zoom.checked);
   const bigpickle = document.getElementById('montageBigpickle');
   const aiZoom = !!(bigpickle && bigpickle.checked);
-  const modeLabel = mode === 'hold' ? 'Удержание глаз' : mode === 'live' ? 'Живая камера' : 'Камера выключена';
+  const tracked = selectedCameraTrackingFeatures()
+    .map(feature => ({eyes:'глазами', nose:'носом', mouth:'ртом (губами)'}[feature] || feature))
+    .join(', ');
+  const trackingDescription = tracked ? 'следит за ' + tracked : 'не выбраны точки отслеживания';
+  const modeLabel = mode === 'hold' ? 'Удержание' : mode === 'live' ? 'Живая камера' : 'Камера выключена';
   let text;
   if (zoomOn && mode !== 'off' && aiZoom) {
-    text = modeLabel + ' + автозум: модель выбирает моменты и силу, камера отдельно следит за глазами; при сбое — локальная эвристика.';
+    text = modeLabel + ' + автозум: модель выбирает моменты и силу, камера ' + trackingDescription + '; при сбое — локальная эвристика.';
   } else if (zoomOn && mode !== 'off') {
-    text = modeLabel + ' + автозум: локальная эвристика выбирает смысловые моменты; камера отдельно следит за глазами.';
+    text = modeLabel + ' + автозум: локальная эвристика выбирает смысловые моменты; камера ' + trackingDescription + '.';
   } else if (zoomOn && mode === 'off') {
     text = aiZoom
       ? 'Автозум без камеры: выбранная модель выбирает моменты и силу по речи; при сбое сработает локальная эвристика.'
@@ -5270,6 +5357,13 @@ async function startMontage() {
   const cameraMode = selectedCameraMode();
   form.append('camera_mode', cameraMode);
   form.append('face_tracking', cameraMode !== 'off');
+  const cameraTrackingFeatures = selectedCameraTrackingFeatures();
+  if (cameraMode !== 'off' && !cameraTrackingFeatures.length) {
+    montageError('Выберите хотя бы одну точку, за которой будет следить камера');
+    document.getElementById('montageStartBtn').disabled = false;
+    return;
+  }
+  form.append('camera_tracking_features', JSON.stringify(cameraTrackingFeatures));
   form.append('follow_strength', document.getElementById('followStrength').value || 30);
   form.append('lag_seconds', document.getElementById('lagSeconds').value || 0.4);
   form.append('min_zoom', 1 + (parseFloat(document.getElementById('minZoom').value || 12) / 100));

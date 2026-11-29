@@ -151,7 +151,7 @@ def extract_anchor(
             return float(t["x"]), float(t["y"]) - eye_y_offset
 
     if mode in {"eye_center", "smoothed_eye"}:
-        e = target.get("eye_center") or {}
+        e = target.get("tracking_anchor") or target.get("eye_center") or {}
         if "x" in e and "y" in e:
             return float(e["x"]), float(e["y"])
 

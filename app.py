@@ -16,6 +16,7 @@ from pydantic import BaseModel, Field
 
 import dev_queue
 import publication_queue
+from montage.camera_features import normalize_camera_tracking_features
 from file_lock import lock_exclusive_nonblocking, unlock
 from process_utils import process_is_alive
 
@@ -2142,7 +2143,7 @@ _MONTAGE_SIGNATURE_KEYS = (
     "blur_banned_words", "edge_mode", "overlays", "animation", "animations",
     "zoom_timeline_override",
     "camera_mode", "follow_strength", "lag_seconds", "min_zoom",
-    "camera_wobble",
+    "camera_wobble", "camera_tracking_features",
 )
 
 
@@ -2156,6 +2157,13 @@ def _validate_camera_mode(raw: Any, legacy_face_tracking: bool = False) -> str:
     if mode not in ("", "off"):
         raise HTTPException(400, f"camera_mode должен быть off, hold или live: {raw!r}")
     return "off"
+
+
+def _validate_camera_tracking_features(raw: Any, *, allow_empty: bool = False) -> list[str]:
+    try:
+        return normalize_camera_tracking_features(raw, allow_empty=allow_empty)
+    except ValueError as exc:
+        raise HTTPException(400, str(exc)) from exc
 
 
 def _validate_float_range(raw: Any, low: float, high: float,
@@ -5336,6 +5344,7 @@ async def start_montage(
     autozoom: bool = Form(False),
     autozoom_min_interval_seconds: float = Form(3.0),
     camera_mode: str = Form(""),
+    camera_tracking_features: str = Form(""),
     follow_strength: float = Form(30.0),
     lag_seconds: float = Form(0.4),
     min_zoom: float = Form(1.12),
@@ -5364,6 +5373,11 @@ async def start_montage(
     validated_silence_cuts: list[dict[str, Any]] = []
     autozoom_min_interval_seconds = _validate_float_range(
         autozoom_min_interval_seconds, 0.5, 30.0, 3.0, "autozoom_min_interval_seconds")
+    resolved_camera_mode = _validate_camera_mode(camera_mode, face_tracking)
+    resolved_camera_tracking_features = _validate_camera_tracking_features(
+        camera_tracking_features,
+        allow_empty=resolved_camera_mode == "off",
+    )
     if silence_trim_enabled:
         if not silence_analysis_id or video is not None or project_id:
             return _silence_problem(
@@ -5677,7 +5691,8 @@ async def start_montage(
         "face_tracking": face_tracking,
         "autozoom": autozoom,
         "autozoom_min_interval_seconds": autozoom_min_interval_seconds,
-        "camera_mode": _validate_camera_mode(camera_mode, face_tracking),
+        "camera_mode": resolved_camera_mode,
+        "camera_tracking_features": resolved_camera_tracking_features,
         "follow_strength": _validate_float_range(
             follow_strength, 0.0, 100.0, 30.0, "follow_strength") / 100.0,
         "lag_seconds": _validate_float_range(

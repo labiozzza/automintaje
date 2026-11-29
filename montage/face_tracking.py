@@ -11,10 +11,36 @@ import mediapipe as mp
 import numpy as np
 from tqdm import tqdm
 
+try:
+    from .camera_features import (
+        DEFAULT_CAMERA_TRACKING_FEATURES,
+        combine_feature_centers,
+        normalize_camera_tracking_features,
+    )
+except ImportError:  # run as a script: `python montage/face_tracking.py`
+    sys.path.insert(0, str(Path(__file__).resolve().parent.parent))
+    from montage.camera_features import (  # noqa: E402
+        DEFAULT_CAMERA_TRACKING_FEATURES,
+        combine_feature_centers,
+        normalize_camera_tracking_features,
+    )
+
 # MediaPipe Face Mesh / Face Landmarker indices.
 # Names are from the subject's perspective.
 LEFT_EYE_INDICES = [33, 133, 159, 145, 153, 154, 155, 246, 161, 160, 158, 157, 173]
 RIGHT_EYE_INDICES = [362, 263, 386, 374, 380, 381, 382, 466, 388, 387, 385, 384, 398]
+NOSE_INDICES = [1]
+MOUTH_INDICES = [
+    61, 146, 91, 181, 84, 17, 314, 405, 321, 375, 291,
+    409, 270, 269, 267, 0, 37, 39, 40, 185,
+    78, 95, 88, 178, 87, 14, 317, 402, 318, 324, 308,
+    415, 310, 311, 312, 13, 82, 81, 80, 191,
+]
+FEATURE_LANDMARK_INDICES = {
+    "eyes": LEFT_EYE_INDICES + RIGHT_EYE_INDICES,
+    "nose": NOSE_INDICES,
+    "mouth": MOUTH_INDICES,
+}
 
 CENTER_FALLBACK = {"x": 0.5, "y": 0.42, "zoom": 1.0}
 
@@ -333,6 +359,8 @@ def process_video(args: argparse.Namespace) -> dict[str, Any]:
                 left_eye = None
                 right_eye = None
                 eye_center = None
+                feature_points = {}
+                tracking_anchor = None
                 face_found = selected_face is not None
 
                 if face_found:
@@ -343,9 +371,20 @@ def process_video(args: argparse.Namespace) -> dict[str, Any]:
                         "y": clamp01((left_eye["y"] + right_eye["y"]) / 2.0),
                     }
                     previous_eye = dict(eye_center)
+                    feature_points = {
+                        feature: avg_landmark(
+                            selected_face, FEATURE_LANDMARK_INDICES[feature]
+                        )
+                        for feature in args.tracking_features
+                    }
+                    tracking_anchor = combine_feature_centers(
+                        feature_points, args.tracking_features
+                    )
+                    if tracking_anchor is None:
+                        tracking_anchor = eye_center
                     raw_target = {
-                        "x": eye_center["x"],
-                        "y": clamp01(eye_center["y"] + args.eye_y_offset),
+                        "x": tracking_anchor["x"],
+                        "y": clamp01(tracking_anchor["y"] + args.eye_y_offset),
                         "zoom": raw_zoom,
                     }
                     last_valid_raw = raw_target
@@ -370,6 +409,8 @@ def process_video(args: argparse.Namespace) -> dict[str, Any]:
                     "left_eye": left_eye,
                     "right_eye": right_eye,
                     "eye_center": eye_center,
+                    "feature_points": feature_points,
+                    "tracking_anchor": tracking_anchor,
                     "target": {
                         "x": round(smoothed_target["x"], 6),
                         "y": round(smoothed_target["y"], 6),
@@ -423,6 +464,7 @@ def process_video(args: argparse.Namespace) -> dict[str, Any]:
             "smooth_window": int(args.smooth_window),
             "smooth_alpha": float(args.smooth_alpha),
             "eye_y_offset": float(args.eye_y_offset),
+            "tracking_features": list(args.tracking_features),
             "max_faces": int(args.max_faces),
             "model": str(model_path).replace("\\", "/"),
         },
@@ -443,7 +485,9 @@ def process_video(args: argparse.Namespace) -> dict[str, Any]:
 
 
 def parse_args() -> argparse.Namespace:
-    parser = argparse.ArgumentParser(description="Face and eye tracking via MediaPipe Face Landmarker")
+    parser = argparse.ArgumentParser(
+        description="Face feature tracking via MediaPipe Face Landmarker"
+    )
     parser.add_argument("--input", required=True, help="путь к исходному видео")
     parser.add_argument("--output", required=True, help="путь сохранения face_tracking.json")
     parser.add_argument("--model", default="models/face_landmarker.task", help="путь к модели Face Landmarker")
@@ -456,6 +500,12 @@ def parse_args() -> argparse.Namespace:
     parser.add_argument("--smooth-window", type=int, default=7, help="оставлено для совместимости; используется smooth-alpha")
     parser.add_argument("--smooth-alpha", type=float, default=0.85, help="коэффициент exponential smoothing")
     parser.add_argument("--eye-y-offset", type=float, default=0.06, help="смещение камеры вниз от центра глаз")
+    parser.add_argument(
+        "--tracking-features",
+        type=normalize_camera_tracking_features,
+        default=list(DEFAULT_CAMERA_TRACKING_FEATURES),
+        help="точки для камеры: eyes,nose,mouth; можно выбрать несколько",
+    )
     parser.add_argument("--max-faces", type=int, default=5, help="сколько лиц искать; выбирается самое крупное")
     parser.add_argument("--debug-video", default=None, help="опциональный путь debug-видео")
     parser.add_argument(
