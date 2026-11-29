@@ -36,6 +36,21 @@ class MontageUiDefaultTests(unittest.TestCase):
         self.assertIn("data.append('silence_analysis_id', silenceAnalysisId)", script)
         self.assertIn("data.append('silence_cuts_json'", script)
 
+    def test_overlay_edits_are_saved_and_restored_per_source(self):
+        html = (ROOT / "templates" / "index.html").read_text(encoding="utf-8")
+        self.assertIn("indexedDB.open(OVERLAY_DRAFT_DB_NAME, 1)", html)
+        self.assertIn("const OVERLAY_DRAFT_DB_NAME = 'automontage-overlay-drafts'", html)
+        self.assertIn("function overlayDraftSourceKey()", html)
+        self.assertIn("function restoreOverlayDraftForSource()", html)
+        self.assertIn("void restoreOverlayDraftForSource()", html)
+        self.assertIn("id=\"overlayDraftStatus\"", html)
+        self.assertIn("localStorage.setItem('montageSelectedProjectId', id)", html)
+        self.assertIn("localStorage.getItem('montageSelectedProjectId')", html)
+        self.assertIn("scheduleOverlayDraftSave();", html)
+        self.assertIn("blob:overlay.file", html)
+        photo_script = (ROOT / "static" / "ai-photo-timeline.js").read_text(encoding="utf-8")
+        self.assertIn("scheduleOverlayDraftSave();", photo_script)
+
     def test_camera_tracking_dropdown_supports_multiple_face_features(self):
         html = (ROOT / "templates" / "index.html").read_text(encoding="utf-8")
         for feature in ("eyes", "nose", "mouth"):

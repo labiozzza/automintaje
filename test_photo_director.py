@@ -79,12 +79,41 @@ class PhotoDirectorTests(unittest.TestCase):
         self.assertAlmostEqual(segs[0]['start'], 1.1)
         self.assertEqual(segs[1]['text'], 'Новая модель')
 
-    def test_photo_does_not_require_all_assets(self):
-        with mock.patch.object(photo_director.opencode_client, 'ask_json', return_value={'inserts':[]}):
+    def test_photo_plan_rejects_unused_photos(self):
+        partial_response = {'inserts': [
+            {'photo_index': index, 'start': 1 + index * 1.5, 'end': 2 + index * 1.5,
+             'normal': {'x': .5, 'y': .35, 'size': 300},
+             'mirrored': {'x': .5, 'y': .35, 'size': 300}}
+            for index in range(3)
+        ]}
+        photos = [(f'photo-{index}.jpg', jpg()) for index in range(6)]
+        with mock.patch.object(
+            photo_director.opencode_client, 'ask_json', return_value=partial_response
+        ):
+            with self.assertRaisesRegex(ValueError, 'пропустила фотографии № 4, № 5, № 6'):
+                photo_director.plan_photo_inserts(
+                    photos, [jpg()],
+                    '[]', '1\n00:00:01,000 --> 00:00:02,000\nПривет', 15, 1080, 1920)
+
+    def test_photo_plan_accepts_all_six_photos(self):
+        complete_response = {'inserts': [
+            {'photo_index': index, 'start': 1 + index * 1.5, 'end': 2 + index * 1.5,
+             'normal': {'x': .5, 'y': .35, 'size': 300},
+             'mirrored': {'x': .5, 'y': .35, 'size': 300}}
+            for index in range(6)
+        ]}
+        photos = [(f'photo-{index}.jpg', jpg()) for index in range(6)]
+        with mock.patch.object(
+            photo_director.opencode_client, 'ask_json', return_value=complete_response
+        ) as model:
             result = photo_director.plan_photo_inserts(
-                [('unused.jpg', jpg())], [jpg()],
-                '[]', '1\n00:00:01,000 --> 00:00:02,000\nПривет', 10, 1080,1920)
-        self.assertEqual(result['inserts'], [])
+                photos, [jpg()],
+                '[]', '1\n00:00:01,000 --> 00:00:02,000\nПривет', 15, 1080,1920)
+        self.assertEqual(
+            {item['photo_index'] for item in result['inserts']},
+            set(range(6)),
+        )
+        self.assertIn('ОБЯЗАТЕЛЬНО используй каждую приложенную фотографию', model.call_args.args[0])
 
     def test_trimmed_timeline_maps_transcript_and_splits_insert_at_removed_pause(self):
         response = {'inserts': [

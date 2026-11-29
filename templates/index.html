@@ -1546,6 +1546,7 @@ input[type="file"]::file-selector-button:hover { border-color:var(--accent); }
             <div class="overlay-timeline-wrap">
               <div class="overlay-timeline" id="overlayTimeline"><div class="overlay-timeline-empty">Добавьте картинку кнопкой +</div></div>
               <input id="montageOverlayUpload" type="file" accept="image/png,image/jpeg,image/webp" multiple hidden onchange="handleOverlayUpload(this.files)">
+              <div id="overlayDraftStatus" class="toggle-desc" role="status" aria-live="polite">Фото-вставки сохраняются локально в этом браузере.</div>
             </div>
             <div class="overlay-inspector" id="overlayInspector">
               <div class="overlay-inspector-head"><strong id="overlayInspectorName">Наложение</strong>
@@ -2719,12 +2720,14 @@ montageUploadZone.addEventListener('drop', e => {
 montageFileInput.addEventListener('change', () => { if (montageFileInput.files.length) setMontageVideo(montageFileInput.files[0]); });
 
 function setMontageVideo(file) {
+  flushOverlayDraftSave();
   const replacedSilenceSource = !!silenceAnalysisId || silenceCuts.length > 0;
   beginNewMontageInput();
+  if (selectedProjectId) clearProject(true);
+  resetMontageOverlayState();
   montageVideoFile = file;
   document.getElementById('montageFileName').textContent = file.name;
   montageUploadZone.classList.add('has-file');
-  if (selectedProjectId) clearProject(true);
   document.getElementById('montageStartBtn').disabled = file ? false : true;
   const card = document.getElementById('projectPreviewCard');
   const video = document.getElementById('projectPreviewVideo');
@@ -2735,6 +2738,7 @@ function setMontageVideo(file) {
   showSilenceEditor();
   if (replacedSilenceSource) silenceSetStatus('Выбран другой источник. Старые разрезы очищены, запустите анализ снова.', 'source-changed');
   renderOverlayEditor();
+  void restoreOverlayDraftForSource();
   updateAnimationPreview();
   updateSubtitlePreviewStyle();
 }
@@ -3975,7 +3979,10 @@ async function refreshProjects() {
     </div>`;
   }).join('');
   if (!selectedProjectId && list.length && !montageVideoFile) {
-    const ready = list.find(p => p.transcript_status === 'done' && p.video_ok);
+    const preferredId = localStorage.getItem('montageSelectedProjectId') || '';
+    const preferred = list.find(p => p.id === preferredId
+      && p.transcript_status === 'done' && p.video_ok);
+    const ready = preferred || list.find(p => p.transcript_status === 'done' && p.video_ok);
     if (ready) selectProject(ready.id, true);
   }
 }
@@ -4006,9 +4013,12 @@ async function openProjectPublish(projectId) {
 function selectProject(id, silent) {
   const p = projects.find(x => x.id === id);
   if (!p) return;
+  flushOverlayDraftSave();
+  resetMontageOverlayState();
   const replacedSilenceSource = !!silenceAnalysisId || silenceCuts.length > 0;
   if (!silent) beginNewMontageInput();
   selectedProjectId = id;
+  localStorage.setItem('montageSelectedProjectId', id);
   montageVideoFile = null;
   document.getElementById('montageFileName').textContent = '';
   document.getElementById('montageUploadZone').classList.remove('has-file');
@@ -4016,13 +4026,17 @@ function selectProject(id, silent) {
   document.getElementById('montageProjectName').textContent = p.name;
   document.getElementById('montageStartBtn').disabled = p.transcript_status !== 'done';
   showProjectPreview(p);
+  void restoreOverlayDraftForSource();
   showSilenceEditor();
   if (replacedSilenceSource) silenceSetStatus('Выбран другой источник. Старые разрезы очищены, запустите анализ снова.', 'source-changed');
   if (!silent) refreshProjects();
 }
 
 function clearProject(skipRefresh = false) {
+  flushOverlayDraftSave();
+  resetMontageOverlayState();
   selectedProjectId = null;
+  localStorage.removeItem('montageSelectedProjectId');
   resetSilenceEditor(true);
   document.getElementById('silenceEditor').hidden = true;
   document.getElementById('montageProjectSel').style.display = 'none';
@@ -4271,8 +4285,211 @@ function overlayGeometry(overlay) {
 function setOverlayLayoutVariant(value) {
   overlayLayoutVariant = value === 'mirrored' ? 'mirrored' : 'normal';
   renderOverlayEditor();
+  scheduleOverlayDraftSave();
 }
 const overlayManifestCache = new Map();
+const OVERLAY_DRAFT_DB_NAME = 'automontage-overlay-drafts';
+const OVERLAY_DRAFT_STORE = 'drafts';
+let overlayDraftDatabasePromise = null;
+let overlayDraftSaveTimer = null;
+let overlayDraftSaveGeneration = 0;
+let overlayDraftRestoreGeneration = 0;
+
+function overlayDraftSourceKey() {
+  if (selectedProjectId) return `project:${selectedProjectId}`;
+  if (montageVideoFile instanceof File) {
+    return `file:${montageVideoFile.name}:${montageVideoFile.size}:${montageVideoFile.lastModified}`;
+  }
+  return '';
+}
+
+function setOverlayDraftStatus(message) {
+  const status = document.getElementById('overlayDraftStatus');
+  if (status) status.textContent = message;
+}
+
+function openOverlayDraftDatabase() {
+  if (!window.indexedDB) return Promise.reject(new Error('IndexedDB недоступна'));
+  if (!overlayDraftDatabasePromise) {
+    overlayDraftDatabasePromise = new Promise((resolve, reject) => {
+      const request = window.indexedDB.open(OVERLAY_DRAFT_DB_NAME, 1);
+      request.onupgradeneeded = () => {
+        if (!request.result.objectStoreNames.contains(OVERLAY_DRAFT_STORE)) {
+          request.result.createObjectStore(OVERLAY_DRAFT_STORE, {keyPath:'sourceKey'});
+        }
+      };
+      request.onsuccess = () => resolve(request.result);
+      request.onerror = () => reject(request.error || new Error('Не удалось открыть локальное хранилище'));
+      request.onblocked = () => reject(new Error('Локальное хранилище занято другой вкладкой'));
+    });
+  }
+  return overlayDraftDatabasePromise;
+}
+
+function overlayDraftSnapshot(sourceKey) {
+  return {
+    sourceKey,
+    updatedAt: Date.now(),
+    selectedOverlayUid,
+    layoutVariant: overlayLayoutVariant,
+    overlays: montageOverlays.map((overlay, index) => ({
+      uid:overlay.uid,
+      name:overlay.name,
+      fileName:overlay.file?.name || overlay.name,
+      fileType:overlay.file?.type || 'image/jpeg',
+      lastModified:overlay.file?.lastModified || 0,
+      blob:overlay.file,
+      start:overlay.start,
+      end:overlay.end,
+      x:overlay.x,
+      y:overlay.y,
+      size:overlay.size,
+      mirror_layout:overlay.mirror_layout || null,
+      transition:overlay.transition || null,
+      z_index:index,
+      aiGenerated:Boolean(overlay.aiGenerated),
+      reason:overlay.reason || '',
+      fps:overlay.fps || 1,
+    })),
+  };
+}
+
+function saveOverlayDraft(sourceKey, snapshot, generation) {
+  return openOverlayDraftDatabase().then(database => new Promise((resolve, reject) => {
+    const transaction = database.transaction(OVERLAY_DRAFT_STORE, 'readwrite');
+    transaction.objectStore(OVERLAY_DRAFT_STORE).put(snapshot);
+    transaction.oncomplete = resolve;
+    transaction.onerror = () => reject(transaction.error || new Error('Не удалось сохранить фото-вставки'));
+    transaction.onabort = () => reject(transaction.error || new Error('Сохранение фото-вставок отменено'));
+  })).then(() => {
+    if (generation === overlayDraftSaveGeneration && sourceKey === overlayDraftSourceKey()) {
+      setOverlayDraftStatus(`Сохранено локально: ${snapshot.overlays.length} фото-вставок.`);
+    }
+    return true;
+  }).catch(error => {
+    if (generation === overlayDraftSaveGeneration && sourceKey === overlayDraftSourceKey()) {
+      setOverlayDraftStatus(`Не удалось сохранить фото-вставки: ${error.message}`);
+    }
+    return false;
+  });
+}
+
+function flushOverlayDraftSave() {
+  if (overlayDraftSaveTimer) {
+    clearTimeout(overlayDraftSaveTimer);
+    overlayDraftSaveTimer = null;
+  }
+  const sourceKey = overlayDraftSourceKey();
+  if (!sourceKey) return Promise.resolve(false);
+  const generation = ++overlayDraftSaveGeneration;
+  return saveOverlayDraft(sourceKey, overlayDraftSnapshot(sourceKey), generation);
+}
+
+function scheduleOverlayDraftSave() {
+  const sourceKey = overlayDraftSourceKey();
+  if (!sourceKey) return;
+  if (overlayDraftSaveTimer) clearTimeout(overlayDraftSaveTimer);
+  setOverlayDraftStatus('Сохраняем фото-вставки локально…');
+  overlayDraftSaveTimer = setTimeout(() => {
+    overlayDraftSaveTimer = null;
+    const generation = ++overlayDraftSaveGeneration;
+    void saveOverlayDraft(sourceKey, overlayDraftSnapshot(sourceKey), generation);
+  }, 300);
+}
+
+function readOverlayDraft(sourceKey) {
+  return openOverlayDraftDatabase().then(database => new Promise((resolve, reject) => {
+    const transaction = database.transaction(OVERLAY_DRAFT_STORE, 'readonly');
+    const request = transaction.objectStore(OVERLAY_DRAFT_STORE).get(sourceKey);
+    request.onsuccess = () => resolve(request.result || null);
+    request.onerror = () => reject(request.error || new Error('Не удалось прочитать фото-вставки'));
+    transaction.onabort = () => reject(transaction.error || new Error('Чтение фото-вставок отменено'));
+  }));
+}
+
+function resetMontageOverlayState() {
+  for (const overlay of montageOverlays) {
+    if (overlay.imageUrl) URL.revokeObjectURL(overlay.imageUrl);
+  }
+  montageOverlays = [];
+  selectedOverlayUid = '';
+  overlayLayoutVariant = 'normal';
+  renderOverlayEditor();
+}
+
+async function restoreOverlayDraftForSource() {
+  const sourceKey = overlayDraftSourceKey();
+  const generation = ++overlayDraftRestoreGeneration;
+  if (!sourceKey) {
+    setOverlayDraftStatus('Выберите видео или проект, чтобы сохранять фото-вставки.');
+    return;
+  }
+  setOverlayDraftStatus('Проверяем локально сохранённые фото-вставки…');
+  try {
+    const draft = await readOverlayDraft(sourceKey);
+    if (generation !== overlayDraftRestoreGeneration || sourceKey !== overlayDraftSourceKey()) return;
+    const restored = [];
+    for (const entry of draft?.overlays || []) {
+      if (!(entry.blob instanceof Blob)) continue;
+      const file = new File([entry.blob], entry.fileName || entry.name || 'overlay.png', {
+        type:entry.fileType || entry.blob.type || 'image/png',
+        lastModified:Number(entry.lastModified) || Date.now(),
+      });
+      const imageUrl = URL.createObjectURL(file);
+      try {
+        const image = new Image();
+        image.src = imageUrl;
+        await image.decode();
+      } catch (_) {
+        URL.revokeObjectURL(imageUrl);
+        continue;
+      }
+      const start = Number(entry.start);
+      const end = Number(entry.end);
+      if (!Number.isFinite(start) || !Number.isFinite(end) || end <= start) {
+        URL.revokeObjectURL(imageUrl);
+        continue;
+      }
+      restored.push({
+        uid:String(entry.uid || `overlay-${Date.now().toString(36)}-${restored.length + 1}`),
+        kind:'image', file, imageUrl, name:file.name,
+        start, end,
+        x:Number.isFinite(Number(entry.x)) ? Number(entry.x) : .5,
+        y:Number.isFinite(Number(entry.y)) ? Number(entry.y) : .5,
+        size:Number.isFinite(Number(entry.size)) && Number(entry.size) > 0 ? Number(entry.size) : 180,
+        mirror_layout:entry.mirror_layout || null,
+        transition:entry.transition || null,
+        z_index:Number.isFinite(Number(entry.z_index)) ? Number(entry.z_index) : restored.length,
+        aiGenerated:Boolean(entry.aiGenerated),
+        reason:entry.reason || '',
+        fps:Number(entry.fps) || 1,
+        frames:[imageUrl],
+      });
+    }
+    if (generation !== overlayDraftRestoreGeneration || sourceKey !== overlayDraftSourceKey()) {
+      restored.forEach(overlay => URL.revokeObjectURL(overlay.imageUrl));
+      return;
+    }
+    montageOverlays = restored;
+    overlaySequence = Math.max(overlaySequence, restored.length);
+    selectedOverlayUid = restored.some(item => item.uid === draft?.selectedOverlayUid)
+      ? draft.selectedOverlayUid
+      : (restored[0]?.uid || '');
+    overlayLayoutVariant = draft?.layoutVariant === 'mirrored' ? 'mirrored' : 'normal';
+    renderOverlayEditor();
+    setOverlayDraftStatus(restored.length
+      ? `Восстановлено локально: ${restored.length} фото-вставок.`
+      : 'Для этого видео сохранённых фото-вставок пока нет.');
+  } catch (error) {
+    if (generation === overlayDraftRestoreGeneration && sourceKey === overlayDraftSourceKey()) {
+      setOverlayDraftStatus(`Не удалось восстановить фото-вставки: ${error.message}`);
+    }
+  }
+}
+
+window.addEventListener('pagehide', () => {
+  flushOverlayDraftSave();
+});
 
 function montageOverlayDuration() {
   const video = document.getElementById('projectPreviewVideo');
@@ -4333,6 +4550,7 @@ async function addMontageOverlay(file) {
   selectedOverlayUid = uid;
   video.currentTime = start;
   renderOverlayEditor();
+  scheduleOverlayDraftSave();
 }
 
 async function handleOverlayUpload(files) {
@@ -4355,6 +4573,7 @@ function removeSelectedOverlay() {
   montageOverlays.forEach((item, index) => item.z_index = index);
   selectedOverlayUid = montageOverlays.at(-1)?.uid || '';
   renderOverlayEditor();
+  scheduleOverlayDraftSave();
 }
 
 function updateSelectedOverlayFromInputs() {
@@ -4371,6 +4590,7 @@ function updateSelectedOverlayFromInputs() {
   renderOverlayPreview();
   renderOverlayTimeline();
   updateOverlayInspector(false);
+  scheduleOverlayDraftSave();
 }
 
 function updateOverlayInspector(writeInputs = true) {
@@ -4413,6 +4633,7 @@ function updateSelectedOverlayTransition() {
   document.getElementById('overlayTransitionDurationLabel').textContent = duration.toFixed(2);
   renderOverlayTimeline();
   renderOverlayPreview();
+  scheduleOverlayDraftSave();
 }
 
 function overlayLaneMap() {
@@ -4458,6 +4679,7 @@ function renderOverlayTimeline() {
     event.preventDefault();
     selectedOverlayUid = decodeURIComponent(clip.dataset.overlayUid || '');
     renderOverlayEditor();
+    scheduleOverlayDraftSave();
     document.getElementById('overlayTransitionIn')?.focus({preventScroll:true});
   }));
 }
@@ -4498,6 +4720,7 @@ function mountOverlayPreviewItem(item, uid) {
     renderOverlayTimeline();
     updateOverlayInspector();
     renderOverlayPreview();
+    scheduleOverlayDraftSave();
   });
   item.addEventListener('pointermove', event => {
     if (!gesture || !pointers.has(event.pointerId)) return;
@@ -4525,6 +4748,7 @@ function mountOverlayPreviewItem(item, uid) {
     }
     renderOverlayPreview();
     updateOverlayInspector(false);
+    scheduleOverlayDraftSave();
   });
   function endPointer(event) {
     const shouldDelete = pointers.size === 1 && Boolean(gesture?.armed);
@@ -4665,6 +4889,7 @@ function mountOverlayTimeline() {
     root.setPointerCapture(event.pointerId);
     video.currentTime = mode === 'right' ? overlay.end : overlay.start;
     renderOverlayEditor();
+    scheduleOverlayDraftSave();
   });
   root.addEventListener('pointermove', event => {
     if (!overlayTimelineGesture) return;
@@ -4685,6 +4910,7 @@ function mountOverlayTimeline() {
       video.currentTime = Math.min(overlay.end - .001, overlay.start + .001);
     }
     renderOverlayEditor();
+    scheduleOverlayDraftSave();
   });
   const endGesture = () => { overlayTimelineGesture = null; };
   root.addEventListener('pointerup', endGesture);

@@ -238,6 +238,7 @@ def _validate(raw: dict[str, Any], photo_dims: list[tuple[int, int]],
     placements = []
     if len(items) > MAX_INSERTS:
         raise ValueError(f"Слишком много вставок: максимум {MAX_INSERTS}")
+    used_photo_indexes = set()
     for item in items:
         if not isinstance(item, dict):
             raise ValueError("Некорректная запись фото-вставки")
@@ -247,6 +248,7 @@ def _validate(raw: dict[str, Any], photo_dims: list[tuple[int, int]],
             end = float(item["end"])
             if not 0 <= index < len(photo_dims):
                 raise ValueError("Модель указала неизвестную фотографию")
+            used_photo_indexes.add(index)
             if not all(map(math.isfinite, (start, end))) or start < 0 or end > duration + .05:
                 raise ValueError("Модель вернула некорректные таймкоды")
             if not .4 <= end - start <= 6.0:
@@ -262,6 +264,13 @@ def _validate(raw: dict[str, Any], photo_dims: list[tuple[int, int]],
             "transition": transition,
             "reason": str(item.get("reason") or "")[:220],
         })
+    missing_photo_indexes = sorted(set(range(len(photo_dims))) - used_photo_indexes)
+    if missing_photo_indexes:
+        photo_numbers = ", ".join(f"№ {index + 1}" for index in missing_photo_indexes)
+        raise ValueError(
+            f"Модель пропустила фотографии {photo_numbers}. "
+            "Каждую фотографию нужно использовать минимум один раз."
+        )
     placements.sort(key=lambda p: (p["start"], p["end"]))
     # Overlapping images obscure one another, and are almost never useful in reels.
     clean: list[dict[str, Any]] = []
@@ -317,7 +326,9 @@ def plan_photo_inserts(photos: list[tuple[str, bytes]], frames: list[bytes],
             "Ты режиссёр фото-вставок в вертикальных разговорных видео. "
             "Проанализируй САМУ визуальную композицию прикреплённых файлов и смысл речи. "
             "Сначала приложены фотографии PHOTO_00.., после них кадры FRAME_00_NORMAL, FRAME_00_MIRRORED и т.д. "
-            "Найди только смыслово уместные фото. При отсутствии совпадения не ставь фото. "
+            "ОБЯЗАТЕЛЬНО используй каждую приложенную фотографию минимум в одной вставке. "
+            "Если точного совпадения с речью нет, выбери наиболее близкий по смыслу момент; "
+            "не пропускай и не отбрасывай фотографии. "
             "Обычная и зеркальная композиции должны рассчитываться независимо: не зеркаль само фото, "
             "а располагай оригинальную фотографию относительно говорящего. "
             "Не закрывай лицо, руки при существенных жестах и нижние 22% кадра (субтитры). "
@@ -330,7 +341,7 @@ def plan_photo_inserts(photos: list[tuple[str, bytes]], frames: list[bytes],
             "и не назначай разные эффекты автоматически каждой фотографии. "
             "Выбирай только зарегистрированные пресеты, никогда не выдавай код/формулы. Длительность каждого "
             "эффекта 0.15–0.8 секунды, обычно 0.35; сервер ограничит эффекты для короткой вставки. "
-            "Нет правила использовать все фотографии. Модель НЕ генерирует код или изображения. "
+            "Модель НЕ генерирует код или изображения. "
             "Выдай ТОЛЬКО JSON объект вида "
             "{\"inserts\":[{\"photo_index\":0,\"start\":1.2,\"end\":3.5,"
             "\"normal\":{\"x\":0.70,\"y\":0.30,\"size\":350},"

@@ -191,6 +191,7 @@ async function runAiPhotoDirector() {
     selectedOverlayUid = generated[0].uid;
     video.currentTime = Math.min(sampled.duration - .05, generated[0].start);
     renderOverlayEditor();
+    scheduleOverlayDraftSave();
     aiPhotoStatus(`Добавлено ${generated.length} редактируемых фото-вставок. Модель: ${payload.model}.`);
   } catch (error) {
     aiPhotoStatus(`Ошибка: ${error.message}`);
