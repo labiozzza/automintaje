@@ -22,7 +22,7 @@ class MontageUiDefaultTests(unittest.TestCase):
         self.assertRegex(
             html,
             r'<select id="montageAiModel"[^>]*>\s*'
-            r'<option value="openrouter/openai/gpt-6-luna">',
+            r'<option value="openai/gpt-6-luna">',
         )
 
     def test_silence_defaults_are_conservative_and_photo_plan_accepts_trim(self):
@@ -47,9 +47,23 @@ class MontageUiDefaultTests(unittest.TestCase):
         self.assertIn("localStorage.setItem('montageSelectedProjectId', id)", html)
         self.assertIn("localStorage.getItem('montageSelectedProjectId')", html)
         self.assertIn("scheduleOverlayDraftSave();", html)
-        self.assertIn("blob:overlay.file", html)
+        self.assertIn("blob:overlay.kind === 'image' ? overlay.file : null", html)
         photo_script = (ROOT / "static" / "ai-photo-timeline.js").read_text(encoding="utf-8")
         self.assertIn("scheduleOverlayDraftSave();", photo_script)
+
+    def test_graphic_insert_folders_and_transcript_fill_are_present(self):
+        html = (ROOT / "templates" / "index.html").read_text(encoding="utf-8")
+        for template_id in (
+            "headline", "lower-third", "quote",
+            "bar-chart", "line-chart", "donut-chart",
+        ):
+            with self.subTest(template_id=template_id):
+                self.assertIn(f"addGraphicInsert('{template_id}')", html)
+        self.assertIn("<summary>Заголовки</summary>", html)
+        self.assertIn("<summary>Графики</summary>", html)
+        self.assertIn("fetch('/api/montage/graphic-suggestion'", html)
+        self.assertIn("graphicStatus:overlay.graphicStatus || ''", html)
+        self.assertIn("template_id:overlay.template_id || ''", html)
 
     def test_camera_tracking_dropdown_supports_multiple_face_features(self):
         html = (ROOT / "templates" / "index.html").read_text(encoding="utf-8")

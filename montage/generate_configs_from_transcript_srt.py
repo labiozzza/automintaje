@@ -30,7 +30,7 @@ from typing import Any
 
 
 OPENCODE_BIN = os.getenv("OPENCODE_BIN", "").strip() or shutil.which("opencode") or "opencode"
-BIGPICKLE_MODEL = os.getenv("BIGPICKLE_MODEL", "openrouter/openai/gpt-6-luna").strip()
+BIGPICKLE_MODEL = os.getenv("BIGPICKLE_MODEL", "openai/gpt-6-luna").strip()
 USE_BIGPICKLE = os.getenv("USE_BIGPICKLE", "1").strip().lower() not in {"0", "false", "no", "off"}
 BIGPICKLE_TIMEOUT_SECONDS = float(os.getenv("BIGPICKLE_TIMEOUT_SECONDS", "180"))
 AUTOZOOM_CONTEXT_GROUP_LIMIT = 140

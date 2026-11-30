@@ -24,7 +24,7 @@ MAX_FRAMES = 4
 MAX_INSERTS = 20
 MAX_BYTES_PER_PHOTO = 20 * 1024 * 1024
 MAX_PIXELS = 50_000_000
-DEFAULT_MODEL = "openrouter/openai/gpt-6-luna"
+DEFAULT_MODEL = "openai/gpt-6-luna"
 
 
 def _preview(data: bytes, target: Path, *, mirror: bool = False) -> tuple[int, int]:

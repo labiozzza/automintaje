@@ -31,7 +31,7 @@ class PhotoDirectorTests(unittest.TestCase):
                 [('salon.jpg', jpg())], [jpg('blue')],
                 '[{"start": 1.2, "end": 3.2, "text": "Мы открыли новый салон"}]',
                 '', 12, 1080, 1920)
-        self.assertEqual(result['model'], 'openrouter/openai/gpt-6-luna')
+        self.assertEqual(result['model'], 'openai/gpt-6-luna')
         self.assertEqual(len(result['inserts']), 1)
         self.assertLess(result['inserts'][0]['mirrored']['x'], result['inserts'][0]['normal']['x'])
         self.assertEqual(result['inserts'][0]['transition']['in']['type'], 'pop')

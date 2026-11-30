@@ -503,7 +503,10 @@ def ask_json(
     if len(prompt) > 60_000:
         raise OpenCodeError("Запрос к GPT слишком большой")
     executable = os.environ.get("OPENCODE_BIN") or shutil.which("opencode") or "opencode"
-    selected_model = model or os.environ.get("MONTAGE_MODEL") or "opencode/big-pickle"
+    selected_model = (
+        model or os.environ.get("MONTAGE_MODEL")
+        or os.environ.get("BIGPICKLE_MODEL") or "openai/gpt-6-luna"
+    )
     allowed_env_names = {
         "HOME", "PATH", "SHELL", "TMPDIR", "LANG", "LC_ALL", "TERM", "USER", "LOGNAME",
         "XDG_CONFIG_HOME", "XDG_DATA_HOME", "HTTPS_PROXY", "HTTP_PROXY", "NO_PROXY",

@@ -814,6 +814,19 @@ select option { background: var(--surface2); }
 .overlay-inspector-head { display:flex; align-items:center; justify-content:space-between; gap:12px; margin-bottom:12px; }
 .overlay-inspector-grid { display:grid; grid-template-columns:repeat(3,minmax(0,1fr)); gap:10px; }
 .overlay-position { margin-top:10px; color:var(--text2); font-size:12px; font-family:ui-monospace,monospace; }
+.graphic-insert-menu { margin:8px 0; padding:9px 11px; border:1px solid var(--border); border-radius:9px; background:var(--surface2); }
+.graphic-insert-menu > summary, .graphic-insert-folder > summary { cursor:pointer; font-size:12px; font-weight:700; }
+.graphic-insert-folders { display:grid; grid-template-columns:repeat(2,minmax(0,1fr)); gap:8px; margin-top:9px; }
+.graphic-insert-folder { padding:8px; border:1px solid var(--border); border-radius:8px; background:var(--surface); }
+.graphic-template-buttons { display:flex; flex-wrap:wrap; gap:6px; margin-top:8px; }
+.graphic-template-buttons .btn { font-size:11px; padding:5px 8px; }
+.graphic-fields { display:grid; grid-template-columns:repeat(2,minmax(0,1fr)); gap:9px; margin:12px 0; }
+.graphic-fields[hidden] { display:none !important; }
+.graphic-fields .setting-group { min-width:0; }
+.graphic-fields textarea { width:100%; min-height:74px; resize:vertical; }
+.graphic-source { grid-column:1/-1; color:var(--text2); font-size:11px; line-height:1.45; overflow-wrap:anywhere; }
+.graphic-source blockquote { margin:4px 0 0; padding-left:8px; border-left:2px solid var(--accent2); color:var(--text); }
+@media (max-width:700px) { .graphic-insert-folders { grid-template-columns:1fr; } .graphic-fields { grid-template-columns:1fr; } }
 .silence-editor { margin-top:16px; padding-top:14px; border-top:1px solid var(--border); }
 .silence-editor [hidden] { display:none !important; }
 .silence-editor[hidden], .silence-settings[hidden] { display:none !important; }
@@ -1536,7 +1549,7 @@ input[type="file"]::file-selector-button:hover { border-color:var(--accent); }
               <div class="toggle-desc">Модель подберёт фотографии по речи и кадрам видео. Результат появится на обычном таймлайне и останется редактируемым.</div>
               <div style="display:flex;gap:8px;flex-wrap:wrap;align-items:center">
                 <input id="aiPhotoUpload" type="file" accept="image/png,image/jpeg,image/webp" multiple onchange="addAiPhotoFiles(this.files)" style="max-width:250px">
-                <select id="aiPhotoModel" aria-label="Модель для расстановки фотографий"><option value="openrouter/openai/gpt-6-luna">openrouter/openai/gpt-6-luna (GPT-6 Luna)</option></select>
+                <select id="aiPhotoModel" aria-label="Модель для расстановки фотографий"><option value="openai/gpt-6-luna">openai/gpt-6-luna (GPT-6 Luna)</option></select>
                 <button type="button" class="btn btn-small" onclick="clearAiPhotoFiles()">Очистить список</button>
                 <button type="button" id="aiPhotoGenerateBtn" class="btn btn-small" onclick="runAiPhotoDirector()">Расставить фото с ИИ</button>
               </div>
@@ -1544,9 +1557,31 @@ input[type="file"]::file-selector-button:hover { border-color:var(--accent); }
               <div id="aiPhotoStatus" class="toggle-desc" role="status" aria-live="polite">Модель по умолчанию: GPT-6 Luna</div>
             </div>
             <div class="overlay-timeline-wrap">
-              <div class="overlay-timeline" id="overlayTimeline"><div class="overlay-timeline-empty">Добавьте картинку кнопкой +</div></div>
+              <div class="overlay-timeline" id="overlayTimeline"><div class="overlay-timeline-empty">Добавьте картинку, заголовок или график кнопкой +</div></div>
               <input id="montageOverlayUpload" type="file" accept="image/png,image/jpeg,image/webp" multiple hidden onchange="handleOverlayUpload(this.files)">
-              <div id="overlayDraftStatus" class="toggle-desc" role="status" aria-live="polite">Фото-вставки сохраняются локально в этом браузере.</div>
+              <details class="graphic-insert-menu" id="graphicInsertMenu">
+                <summary>＋ Вставка</summary>
+                <div class="graphic-insert-folders">
+                  <details class="graphic-insert-folder">
+                    <summary>Заголовки</summary>
+                    <div class="graphic-template-buttons">
+                      <button class="btn btn-small" type="button" onclick="addGraphicInsert('headline')">Крупный заголовок</button>
+                      <button class="btn btn-small" type="button" onclick="addGraphicInsert('lower-third')">Нижняя плашка</button>
+                      <button class="btn btn-small" type="button" onclick="addGraphicInsert('quote')">Цитата / мысль</button>
+                    </div>
+                  </details>
+                  <details class="graphic-insert-folder">
+                    <summary>Графики</summary>
+                    <div class="graphic-template-buttons">
+                      <button class="btn btn-small" type="button" onclick="addGraphicInsert('bar-chart')">Столбчатый</button>
+                      <button class="btn btn-small" type="button" onclick="addGraphicInsert('line-chart')">Линейный</button>
+                      <button class="btn btn-small" type="button" onclick="addGraphicInsert('donut-chart')">Кольцевой</button>
+                    </div>
+                  </details>
+                </div>
+                <div class="toggle-desc" style="margin-top:8px">Заполнение берётся из речи рядом с текущим моментом. Числа без подтверждения не добавляются.</div>
+              </details>
+              <div id="overlayDraftStatus" class="toggle-desc" role="status" aria-live="polite">Фото-вставки, заголовки и графики сохраняются локально в этом браузере.</div>
             </div>
             <div class="overlay-inspector" id="overlayInspector">
               <div class="overlay-inspector-head"><strong id="overlayInspectorName">Наложение</strong>
@@ -1561,6 +1596,7 @@ input[type="file"]::file-selector-button:hover { border-color:var(--accent); }
                 <div class="setting-group"><label>Конец, сек</label><input type="number" id="overlayEnd" min="0.05" step="0.05" oninput="updateSelectedOverlayFromInputs()"></div>
                 <div class="setting-group"><label>Размер, px</label><input type="number" id="overlaySize" min="20" max="1200" step="10" oninput="updateSelectedOverlayFromInputs()"></div>
               </div>
+              <div class="graphic-fields" id="graphicInspectorControls" hidden></div>
               <div class="overlay-transition-controls" style="display:grid;grid-template-columns:repeat(2,minmax(0,1fr));gap:10px;margin-top:12px">
                 <div class="setting-group"><label for="overlayTransitionIn">Анимация появления</label><select id="overlayTransitionIn" onchange="updateSelectedOverlayTransition()"><option value="none">Без анимации</option><option value="fade">Плавно</option><option value="pop">Увеличение</option><option value="slide-left">Вылет слева</option><option value="slide-right">Вылет справа</option><option value="slide-up">Вылет снизу</option><option value="zoom-in">Приближение</option><option value="bounce">Отскок</option></select></div>
                 <div class="setting-group"><label for="overlayTransitionOut">Анимация исчезновения</label><select id="overlayTransitionOut" onchange="updateSelectedOverlayTransition()"><option value="none">Без анимации</option><option value="fade">Плавно</option><option value="zoom-out">Уменьшение</option><option value="slide-down">Уход вниз</option></select></div>
@@ -1759,7 +1795,7 @@ input[type="file"]::file-selector-button:hover { border-color:var(--accent); }
             <div class="toggle-desc" id="montageAiModelDesc">Для тайминга/силы автозума, подсветки слов и заголовков обложек. По умолчанию GPT-6 Luna.</div>
           </div>
           <select id="montageAiModel" style="max-width:280px" onchange="this.dataset.userSelected='1';updateAiModelHint()">
-            <option value="openrouter/openai/gpt-6-luna">openrouter/openai/gpt-6-luna (GPT-6 Luna, по умолчанию)</option>
+            <option value="openai/gpt-6-luna">openai/gpt-6-luna (GPT-6 Luna, по умолчанию)</option>
           </select>
         </div>
         <div class="toggle-row">
@@ -4294,6 +4330,15 @@ let overlayDraftDatabasePromise = null;
 let overlayDraftSaveTimer = null;
 let overlayDraftSaveGeneration = 0;
 let overlayDraftRestoreGeneration = 0;
+const GRAPHIC_TEMPLATE_LABELS = {
+  headline:'Крупный заголовок',
+  'lower-third':'Нижняя плашка',
+  quote:'Цитата / ключевая мысль',
+  'bar-chart':'Столбчатый график',
+  'line-chart':'Линейный график',
+  'donut-chart':'Кольцевой график',
+};
+const GRAPHIC_DEFAULT_ACCENT = '#86E3C3';
 
 function overlayDraftSourceKey() {
   if (selectedProjectId) return `project:${selectedProjectId}`;
@@ -4335,10 +4380,11 @@ function overlayDraftSnapshot(sourceKey) {
     overlays: montageOverlays.map((overlay, index) => ({
       uid:overlay.uid,
       name:overlay.name,
+      kind:overlay.kind || 'image',
       fileName:overlay.file?.name || overlay.name,
       fileType:overlay.file?.type || 'image/jpeg',
       lastModified:overlay.file?.lastModified || 0,
-      blob:overlay.file,
+      blob:overlay.kind === 'image' ? overlay.file : null,
       start:overlay.start,
       end:overlay.end,
       x:overlay.x,
@@ -4350,6 +4396,12 @@ function overlayDraftSnapshot(sourceKey) {
       aiGenerated:Boolean(overlay.aiGenerated),
       reason:overlay.reason || '',
       fps:overlay.fps || 1,
+      template_id:overlay.template_id || '',
+      data:overlay.data || null,
+      style:overlay.style || null,
+      source:overlay.source || null,
+      graphicStatus:overlay.graphicStatus || '',
+      graphicMessage:overlay.graphicMessage || '',
     })),
   };
 }
@@ -4359,16 +4411,16 @@ function saveOverlayDraft(sourceKey, snapshot, generation) {
     const transaction = database.transaction(OVERLAY_DRAFT_STORE, 'readwrite');
     transaction.objectStore(OVERLAY_DRAFT_STORE).put(snapshot);
     transaction.oncomplete = resolve;
-    transaction.onerror = () => reject(transaction.error || new Error('Не удалось сохранить фото-вставки'));
-    transaction.onabort = () => reject(transaction.error || new Error('Сохранение фото-вставок отменено'));
+      transaction.onerror = () => reject(transaction.error || new Error('Не удалось сохранить вставки'));
+      transaction.onabort = () => reject(transaction.error || new Error('Сохранение вставок отменено'));
   })).then(() => {
     if (generation === overlayDraftSaveGeneration && sourceKey === overlayDraftSourceKey()) {
-      setOverlayDraftStatus(`Сохранено локально: ${snapshot.overlays.length} фото-вставок.`);
+      setOverlayDraftStatus(`Сохранено локально: ${snapshot.overlays.length} вставок.`);
     }
     return true;
   }).catch(error => {
     if (generation === overlayDraftSaveGeneration && sourceKey === overlayDraftSourceKey()) {
-      setOverlayDraftStatus(`Не удалось сохранить фото-вставки: ${error.message}`);
+      setOverlayDraftStatus(`Не удалось сохранить вставки: ${error.message}`);
     }
     return false;
   });
@@ -4389,7 +4441,7 @@ function scheduleOverlayDraftSave() {
   const sourceKey = overlayDraftSourceKey();
   if (!sourceKey) return;
   if (overlayDraftSaveTimer) clearTimeout(overlayDraftSaveTimer);
-  setOverlayDraftStatus('Сохраняем фото-вставки локально…');
+  setOverlayDraftStatus('Сохраняем вставки локально…');
   overlayDraftSaveTimer = setTimeout(() => {
     overlayDraftSaveTimer = null;
     const generation = ++overlayDraftSaveGeneration;
@@ -4421,15 +4473,46 @@ async function restoreOverlayDraftForSource() {
   const sourceKey = overlayDraftSourceKey();
   const generation = ++overlayDraftRestoreGeneration;
   if (!sourceKey) {
-    setOverlayDraftStatus('Выберите видео или проект, чтобы сохранять фото-вставки.');
+    setOverlayDraftStatus('Выберите видео или проект, чтобы сохранять вставки.');
     return;
   }
-  setOverlayDraftStatus('Проверяем локально сохранённые фото-вставки…');
+  setOverlayDraftStatus('Проверяем локально сохранённые вставки…');
   try {
     const draft = await readOverlayDraft(sourceKey);
     if (generation !== overlayDraftRestoreGeneration || sourceKey !== overlayDraftSourceKey()) return;
     const restored = [];
     for (const entry of draft?.overlays || []) {
+      if (entry.kind === 'graphic') {
+        const start = Number(entry.start);
+        const end = Number(entry.end);
+        const templateId = String(entry.template_id || '');
+        if (!GRAPHIC_TEMPLATE_LABELS[templateId] || !Number.isFinite(start) || !Number.isFinite(end) || end <= start) continue;
+        const graphic = {
+          uid:String(entry.uid || `overlay-${Date.now().toString(36)}-${restored.length + 1}`),
+          kind:'graphic',
+          template_id:templateId,
+          name:String(entry.name || GRAPHIC_TEMPLATE_LABELS[templateId]),
+          data:entry.data && typeof entry.data === 'object'
+            ? entry.data : {title:'',subtitle:'',labels:[],values:[],unit:'',quote:''},
+          style:entry.style && typeof entry.style === 'object'
+            ? entry.style : {accent:GRAPHIC_DEFAULT_ACCENT},
+          source:entry.source && typeof entry.source === 'object' ? entry.source : {},
+          graphicStatus:entry.graphicStatus === 'pending' ? 'error' : String(entry.graphicStatus || ''),
+          graphicMessage:entry.graphicStatus === 'pending'
+            ? 'Предыдущий запрос прервался. Проверьте поля или заполните по транскрибации.'
+            : String(entry.graphicMessage || ''),
+          start, end,
+          x:Number.isFinite(Number(entry.x)) ? Number(entry.x) : .5,
+          y:Number.isFinite(Number(entry.y)) ? Number(entry.y) : .5,
+          size:Number.isFinite(Number(entry.size)) && Number(entry.size) > 0 ? Number(entry.size) : 520,
+          transition:entry.transition || null,
+          z_index:Number.isFinite(Number(entry.z_index)) ? Number(entry.z_index) : restored.length,
+          fps:1,
+        };
+        graphic.frames = [graphicPreviewDataUrl(graphic)];
+        restored.push(graphic);
+        continue;
+      }
       if (!(entry.blob instanceof Blob)) continue;
       const file = new File([entry.blob], entry.fileName || entry.name || 'overlay.png', {
         type:entry.fileType || entry.blob.type || 'image/png',
@@ -4478,11 +4561,11 @@ async function restoreOverlayDraftForSource() {
     overlayLayoutVariant = draft?.layoutVariant === 'mirrored' ? 'mirrored' : 'normal';
     renderOverlayEditor();
     setOverlayDraftStatus(restored.length
-      ? `Восстановлено локально: ${restored.length} фото-вставок.`
-      : 'Для этого видео сохранённых фото-вставок пока нет.');
+      ? `Восстановлено локально: ${restored.length} вставок.`
+      : 'Для этого видео сохранённых вставок пока нет.');
   } catch (error) {
     if (generation === overlayDraftRestoreGeneration && sourceKey === overlayDraftSourceKey()) {
-      setOverlayDraftStatus(`Не удалось восстановить фото-вставки: ${error.message}`);
+      setOverlayDraftStatus(`Не удалось восстановить вставки: ${error.message}`);
     }
   }
 }
@@ -4566,6 +4649,244 @@ function overlayAddButtonHtml() {
   return '<button class="overlay-add-button" type="button" data-overlay-add="1" aria-label="Загрузить картинку как наложение" title="Загрузить картинку">+</button>';
 }
 
+function graphicPreviewDataUrl(overlay) {
+  const data = overlay?.data && typeof overlay.data === 'object' ? overlay.data : {};
+  const title = String(data.title || 'Добавьте заголовок').trim().slice(0, 180);
+  const subtitle = String(data.subtitle || '').trim().slice(0, 180);
+  const accent = /^#[0-9a-fA-F]{6}$/.test(overlay?.style?.accent || '')
+    ? overlay.style.accent : GRAPHIC_DEFAULT_ACCENT;
+  const xmlText = (value, limit = 180) => esc(String(value || '').trim().slice(0, limit));
+  const linesSvg = (text, x, y, fontSize, maxChars, maxLines, color = '#fff', italic = false) => {
+    const words = String(text || '').trim().split(/\s+/).filter(Boolean);
+    const lines = [];
+    let line = '';
+    for (const word of words) {
+      const candidate = `${line} ${word}`.trim();
+      if (line && candidate.length > maxChars) {
+        lines.push(line);
+        line = word;
+        if (lines.length >= maxLines) break;
+      } else line = candidate;
+    }
+    if (line && lines.length < maxLines) lines.push(line);
+    if (words.join(' ').length > lines.join(' ').length && lines.length) lines[lines.length - 1] += '…';
+    return `<text x="${x}" y="${y}" fill="${color}" font-family="Inter,Arial,sans-serif" font-size="${fontSize}" font-weight="700" font-style="${italic?'italic':'normal'}">${lines.map((item,index)=>`<tspan x="${x}" dy="${index?fontSize*1.18:0}">${xmlText(item,maxChars+2)}</tspan>`).join('')}</text>`;
+  };
+  let content = '';
+  const template = overlay.template_id;
+  if (template === 'headline') {
+    content = `<rect x="35" y="115" width="930" height="370" rx="28" fill="#101827" fill-opacity=".94"/><rect x="35" y="115" width="9" height="370" rx="4" fill="${accent}"/>${linesSvg(title,90,260,60,26,3)}${subtitle?`<text x="92" y="415" fill="#AEB9C8" font-family="Inter,Arial,sans-serif" font-size="24">${xmlText(subtitle)}</text>`:''}`;
+  } else if (template === 'lower-third') {
+    content = `<rect x="28" y="330" width="944" height="230" rx="22" fill="#101827" fill-opacity=".96"/><rect x="28" y="330" width="10" height="230" rx="5" fill="${accent}"/>${linesSvg(title,76,420,46,32,2)}${subtitle?`<text x="78" y="490" fill="#C9D2DF" font-family="Inter,Arial,sans-serif" font-size="25">${xmlText(subtitle)}</text>`:''}`;
+  } else if (template === 'quote') {
+    const quote = String(data.quote || title).trim().slice(0, 220);
+    content = `<rect x="35" y="95" width="930" height="410" rx="28" fill="#101827" fill-opacity=".94"/><rect x="35" y="95" width="9" height="410" rx="4" fill="${accent}"/><text x="82" y="190" fill="${accent}" font-family="Georgia,serif" font-size="76">“</text>${linesSvg(quote,105,270,39,36,4,'#fff',true)}${subtitle?`<text x="105" y="455" fill="#AEB9C8" font-family="Inter,Arial,sans-serif" font-size="20">${xmlText(subtitle)}</text>`:''}`;
+  } else {
+    const labels = Array.isArray(data.labels) ? data.labels.slice(0,8).map(v=>String(v).slice(0,36)) : [];
+    const values = Array.isArray(data.values)
+      ? data.values.slice(0,8).map(value => value === null || value === ''
+        ? NaN : Number(typeof value === 'string' ? value.trim().replace(',', '.') : value))
+      : [];
+    content = `<rect x="30" y="30" width="940" height="540" rx="28" fill="#111827" fill-opacity=".96"/><rect x="30" y="30" width="8" height="540" rx="4" fill="${accent}"/>${linesSvg(title,76,93,36,36,2)}${subtitle?`<text x="78" y="145" fill="#AEB9C8" font-family="Inter,Arial,sans-serif" font-size="18">${xmlText(subtitle)}</text>`:''}`;
+    if (labels.length < 2 || values.length !== labels.length || values.some(value=>!Number.isFinite(value))) {
+      content += '<text x="78" y="220" fill="#C9D2DF" font-family="Inter,Arial,sans-serif" font-size="23">Нет числовых данных — заполните их в настройках</text>';
+    } else if (template === 'donut-chart') {
+      const total = values.reduce((sum,value)=>sum+Math.max(0,value),0);
+      const circumference = 2*Math.PI*112;
+      const colors = [accent,'#76A9FA','#F6BD60','#E889B5','#8BD17C','#B39DDB','#F28B82','#69C9D0'];
+      if (total <= 0) {
+        content += '<text x="78" y="220" fill="#FFFFFF" font-family="Inter,Arial,sans-serif" font-size="23">Нет положительных значений</text>';
+      } else {
+        let offset = 0;
+        values.forEach((value,index)=>{
+          const len = Math.max(0,value)/total*circumference;
+          content += `<circle cx="340" cy="350" r="112" fill="none" stroke="${colors[index%colors.length]}" stroke-width="54" stroke-dasharray="${len} ${circumference-len}" stroke-dashoffset="${-offset}" transform="rotate(-90 340 350)"/>`;
+          offset += len;
+          content += `<text x="590" y="${245+index*42}" fill="#E8EDF5" font-family="Inter,Arial,sans-serif" font-size="18">${xmlText(labels[index],24)} · ${xmlText(values[index])}</text>`;
+        });
+      }
+    } else {
+      const left=130,right=930,top=205,bottom=465;
+      const low=Math.min(0,...values), high=Math.max(0,...values,1);
+      const baseline=bottom-(0-low)/(high-low)*(bottom-top);
+      const slot=(right-left)/values.length;
+      const points=[];
+      content += `<line x1="${left}" y1="${baseline}" x2="${right}" y2="${baseline}" stroke="#516071" stroke-width="2"/>`;
+      values.forEach((value,index)=>{
+        const cx=left+slot*(index+.5), y=bottom-(value-low)/(high-low)*(bottom-top);
+        if (template === 'bar-chart') {
+          const width=Math.min(90,slot*.58);
+          content += `<rect x="${cx-width/2}" y="${Math.min(y,baseline)}" width="${width}" height="${Math.max(2,Math.abs(baseline-y))}" rx="10" fill="${accent}"/>`;
+        } else points.push([cx,y]);
+        content += `<text x="${cx}" y="${bottom+34}" text-anchor="middle" fill="#D5DDE8" font-family="Inter,Arial,sans-serif" font-size="15">${xmlText(labels[index],16)}</text><text x="${cx}" y="${Math.max(top+20,y-12)}" text-anchor="middle" fill="#fff" font-family="Inter,Arial,sans-serif" font-size="14">${xmlText(values[index])}</text>`;
+      });
+      if (template === 'line-chart') {
+        content += `<path d="${points.map((p,index)=>`${index?'L':'M'} ${p[0]} ${p[1]}`).join(' ')}" fill="none" stroke="${accent}" stroke-width="7" stroke-linecap="round"/>`;
+        content += points.map(p=>`<circle cx="${p[0]}" cy="${p[1]}" r="8" fill="#111827" stroke="${accent}" stroke-width="5"/>`).join('');
+      }
+    }
+  }
+  const svg = `<svg xmlns="http://www.w3.org/2000/svg" width="1000" height="600" viewBox="0 0 1000 600"><g>${content}</g></svg>`;
+  return `data:image/svg+xml;charset=utf-8,${encodeURIComponent(svg)}`;
+}
+
+function graphicDefaultData(templateId) {
+  return {title:'',subtitle:'',quote:'',labels:[],values:[],unit:''};
+}
+
+function graphicContextSource() {
+  const srtFile = document.getElementById('montageSrtInput')?.files?.[0];
+  if (srtFile) return {kind:'srt', file:srtFile};
+  if (selectedProjectId) return {kind:'project', id:selectedProjectId};
+  if (document.getElementById('montageUseTranscript')?.checked && transcriptJobId) {
+    return {kind:'job', id:transcriptJobId};
+  }
+  return {kind:'none'};
+}
+
+async function addGraphicInsert(templateId) {
+  if (!GRAPHIC_TEMPLATE_LABELS[templateId]) return;
+  if (montageOverlays.length >= 20) {
+    montageError('Можно добавить не более 20 наложений');
+    return;
+  }
+  const video = document.getElementById('projectPreviewVideo');
+  const duration = montageOverlayDuration();
+  const start = clamp(Number(video?.currentTime) || 0, 0, Math.max(0, duration - .05));
+  const seconds = templateId.endsWith('chart') ? 5.5 : 4.0;
+  const end = Math.min(duration, start + seconds);
+  const uid = `graphic-${Date.now().toString(36)}-${++overlaySequence}`;
+  const overlay = {
+    uid, kind:'graphic', template_id:templateId,
+    name:GRAPHIC_TEMPLATE_LABELS[templateId],
+    data:graphicDefaultData(templateId),
+    style:{accent:GRAPHIC_DEFAULT_ACCENT},
+    source:{}, graphicStatus:'pending',
+    graphicMessage:'Подбираю текст по речи рядом с курсором…',
+    start, end:Math.max(start+.05,end),
+    x:.5, y:templateId === 'lower-third' ? .64 : .34, size:templateId.endsWith('chart') ? 620 : 560,
+    z_index:montageOverlays.length, fps:1,
+  };
+  overlay.frames = [graphicPreviewDataUrl(overlay)];
+  montageOverlays.push(overlay);
+  selectedOverlayUid = uid;
+  if (video && Number.isFinite(start)) video.currentTime = start;
+  document.getElementById('graphicInsertMenu')?.removeAttribute('open');
+  renderOverlayEditor();
+  scheduleOverlayDraftSave();
+  await fillGraphicFromTranscript(overlay);
+}
+
+async function fillGraphicFromTranscript(overlay) {
+  const requestSerial = (overlay.graphicRequestSerial || 0) + 1;
+  overlay.graphicRequestSerial = requestSerial;
+  const revision = overlay.graphicRevision || 0;
+  overlay.graphicStatus = 'pending';
+  overlay.graphicMessage = 'Подбираю данные по речи рядом с курсором…';
+  updateOverlayInspector();
+  scheduleOverlayDraftSave();
+  const contextSource = graphicContextSource();
+  let srtText = '';
+  if (contextSource.kind === 'srt' && contextSource.file.size > 60000) {
+    overlay.graphicStatus = 'error';
+    overlay.graphicMessage = 'SRT-файл слишком большой для контекстного заполнения.';
+    updateOverlayInspector();
+    scheduleOverlayDraftSave();
+    return;
+  }
+  try {
+    if (contextSource.kind === 'srt') srtText = await contextSource.file.text();
+  } catch (error) {
+    if (!montageOverlays.includes(overlay) || overlay.graphicRequestSerial !== requestSerial
+      || (overlay.graphicRevision || 0) !== revision) return;
+    overlay.graphicStatus = 'error';
+    overlay.graphicMessage = `Не удалось прочитать SRT-файл: ${error.message}`;
+    updateOverlayInspector();
+    scheduleOverlayDraftSave();
+    return;
+  }
+  if (!montageOverlays.includes(overlay) || overlay.graphicRequestSerial !== requestSerial
+    || (overlay.graphicRevision || 0) !== revision) return;
+  if (srtText.length > 60000) {
+    overlay.graphicStatus = 'error';
+    overlay.graphicMessage = 'SRT-файл слишком большой для контекстного заполнения.';
+    updateOverlayInspector();
+    scheduleOverlayDraftSave();
+    return;
+  }
+  const form = new FormData();
+  form.append('template_id', overlay.template_id);
+  form.append('time', String(overlay.start));
+  form.append('model', document.getElementById('montageAiModel')?.value || 'openai/gpt-6-luna');
+  if (contextSource.kind === 'project') form.append('project_id', contextSource.id);
+  if (contextSource.kind === 'job') form.append('transcript_job_id', contextSource.id);
+  if (srtText) form.append('srt_text', srtText);
+  if (contextSource.kind === 'none') {
+    overlay.graphicStatus = 'insufficient_data';
+    overlay.graphicMessage = 'Выберите проект, транскрибацию или SRT-файл. Поля можно заполнить вручную.';
+    updateOverlayInspector();
+    scheduleOverlayDraftSave();
+    return;
+  }
+  try {
+    const response = await fetch('/api/montage/graphic-suggestion', {method:'POST',body:form});
+    const result = await response.json();
+    if (!response.ok) throw new Error(result.detail || `HTTP ${response.status}`);
+    if (!montageOverlays.includes(overlay) || overlay.graphicRequestSerial !== requestSerial
+      || (overlay.graphicRevision || 0) !== revision) return;
+    overlay.graphicStatus = result.status || 'insufficient_data';
+    overlay.graphicMessage = result.message || '';
+    overlay.data = result.data || overlay.data;
+    overlay.source = {
+      ...(result.source || {}),
+      quote:result.source_quote || '',
+      model:result.model || '',
+    };
+    overlay.frames = [graphicPreviewDataUrl(overlay)];
+    renderOverlayEditor();
+    scheduleOverlayDraftSave();
+  } catch (error) {
+    if (!montageOverlays.includes(overlay) || overlay.graphicRequestSerial !== requestSerial
+      || (overlay.graphicRevision || 0) !== revision) return;
+    overlay.graphicStatus = 'error';
+    overlay.graphicMessage = `Не удалось заполнить автоматически: ${error.message}. Заполните поля вручную или повторите запрос.`;
+    updateOverlayInspector();
+    scheduleOverlayDraftSave();
+  }
+}
+
+function updateGraphicField(field, value) {
+  const overlay = selectedMontageOverlay();
+  if (!overlay || overlay.kind !== 'graphic') return;
+  overlay.data = overlay.data || graphicDefaultData(overlay.template_id);
+  if (field === 'labels') overlay.data.labels = String(value).split(/\r?\n/).map(item=>item.trim()).filter(Boolean).slice(0,8);
+  else if (field === 'values') overlay.data.values = String(value).split(/\r?\n/).map(item=>item.trim()).filter(Boolean).slice(0,8);
+  else overlay.data[field] = value;
+  overlay.graphicRevision = (overlay.graphicRevision || 0) + 1;
+  overlay.graphicStatus = 'manual';
+  overlay.graphicMessage = '';
+  overlay.frames = [graphicPreviewDataUrl(overlay)];
+  const status = document.querySelector('#graphicInspectorControls [data-graphic-status]');
+  if (status) status.textContent = 'Ручное заполнение.';
+  renderOverlayPreview();
+  updateOverlayInspector(false);
+  scheduleOverlayDraftSave();
+}
+
+function setGraphicAccent(value) {
+  const overlay = selectedMontageOverlay();
+  if (!overlay || overlay.kind !== 'graphic') return;
+  overlay.graphicRevision = (overlay.graphicRevision || 0) + 1;
+  overlay.style = {...overlay.style, accent:/^#[0-9a-fA-F]{6}$/.test(value)?value:GRAPHIC_DEFAULT_ACCENT};
+  overlay.graphicStatus = 'manual';
+  overlay.graphicMessage = '';
+  const status = document.querySelector('#graphicInspectorControls [data-graphic-status]');
+  if (status) status.textContent = 'Ручное заполнение.';
+  overlay.frames = [graphicPreviewDataUrl(overlay)];
+  renderOverlayPreview();
+  scheduleOverlayDraftSave();
+}
+
 function removeSelectedOverlay() {
   const removed = selectedMontageOverlay();
   if (removed?.imageUrl) URL.revokeObjectURL(removed.imageUrl);
@@ -4593,14 +4914,68 @@ function updateSelectedOverlayFromInputs() {
   scheduleOverlayDraftSave();
 }
 
+function renderGraphicInspectorControls(overlay) {
+  const fields = document.getElementById('graphicInspectorControls');
+  if (!fields) return;
+  const data = overlay.data || graphicDefaultData(overlay.template_id);
+  const statusText = overlay.graphicStatus === 'pending'
+    ? 'Запрашиваю данные по ближайшему фрагменту транскрибации…'
+    : overlay.graphicMessage || (overlay.graphicStatus === 'ready'
+      ? 'Черновик заполнен по речи — проверьте поля перед рендером.'
+      : overlay.graphicStatus === 'manual' ? 'Ручное заполнение.' : 'Можно заполнить поля вручную.');
+  const source = overlay.source || {};
+  let form = `<div class="setting-group" style="grid-column:1/-1"><label>Текст заголовка</label><input type="text" maxlength="180" data-graphic-field="title" value="${esc(data.title || '')}"></div>`;
+  if (overlay.template_id === 'lower-third' || overlay.template_id === 'headline') {
+    form += `<div class="setting-group" style="grid-column:1/-1"><label>${overlay.template_id === 'lower-third' ? 'Подпись / роль (если есть в речи)' : 'Подзаголовок'}</label><input type="text" maxlength="180" data-graphic-field="subtitle" value="${esc(data.subtitle || '')}"></div>`;
+  }
+  if (overlay.template_id === 'quote') {
+    form += `<div class="setting-group" style="grid-column:1/-1"><label>Цитата</label><textarea maxlength="400" data-graphic-field="quote">${esc(data.quote || data.title || '')}</textarea></div>`;
+  }
+  if (overlay.template_id.endsWith('chart')) {
+    form += `<div class="setting-group"><label>Подписи (по одной на строку)</label><textarea data-graphic-field="labels">${esc((data.labels || []).join('\n'))}</textarea></div>`;
+    form += `<div class="setting-group"><label>Числа (по одному на строку)</label><textarea data-graphic-field="values">${esc((data.values || []).join('\n'))}</textarea></div>`;
+    form += `<div class="setting-group"><label>Единицы измерения</label><input type="text" maxlength="24" data-graphic-field="unit" value="${esc(data.unit || '')}"></div>`;
+  }
+  form += `<div class="setting-group"><label>Акцентный цвет</label><input type="color" data-graphic-accent value="${esc(overlay.style?.accent || GRAPHIC_DEFAULT_ACCENT)}"></div>`;
+  form += `<div class="graphic-source" role="status" aria-live="polite"><span data-graphic-status>${esc(statusText)}</span>`;
+  if (Number.isFinite(Number(source.start)) && Number.isFinite(Number(source.end))) {
+    form += `<div>Источник: ${fmtTimecode(Number(source.start))}–${fmtTimecode(Number(source.end))}</div>`;
+  }
+  if (source.quote) form += `<blockquote>${esc(source.quote)}</blockquote>`;
+  form += `</div><div style="grid-column:1/-1;display:flex;gap:8px;flex-wrap:wrap"><button type="button" class="btn btn-small" data-graphic-refill>Заполнить по транскрибации</button><span class="toggle-desc">Для графика нужны числа из речи.</span></div>`;
+  fields.innerHTML = form;
+  fields.querySelectorAll('[data-graphic-field]').forEach(input => {
+    input.addEventListener('input', () => updateGraphicField(input.dataset.graphicField, input.value));
+  });
+  fields.querySelector('[data-graphic-accent]')?.addEventListener('input', event => setGraphicAccent(event.target.value));
+  fields.querySelector('[data-graphic-refill]')?.addEventListener('click', () => fillGraphicFromTranscript(overlay));
+}
+
 function updateOverlayInspector(writeInputs = true) {
   const inspector = document.getElementById('overlayInspector');
   const overlay = selectedMontageOverlay();
   inspector.classList.toggle('active', Boolean(overlay));
+  const graphicFields = document.getElementById('graphicInspectorControls');
   if (!overlay) {
+    if (graphicFields) {
+      graphicFields.hidden = true;
+      graphicFields.innerHTML = '';
+      delete graphicFields.dataset.overlayUid;
+    }
     return;
   }
   document.getElementById('overlayInspectorName').textContent = overlay.name;
+  if (graphicFields) {
+    const isGraphic = overlay.kind === 'graphic';
+    graphicFields.hidden = !isGraphic;
+    if (isGraphic && (writeInputs || graphicFields.dataset.overlayUid !== overlay.uid)) {
+      graphicFields.dataset.overlayUid = overlay.uid;
+      renderGraphicInspectorControls(overlay);
+    } else if (!isGraphic) {
+      graphicFields.innerHTML = '';
+      delete graphicFields.dataset.overlayUid;
+    }
+  }
   const variant = document.getElementById('overlayVariantSelect');
   if (variant) variant.value = overlayLayoutVariant;
   const layout = overlayGeometry(overlay);
@@ -4658,7 +5033,7 @@ function renderOverlayTimeline() {
   const duration = montageOverlayDuration();
   if (!montageOverlays.length) {
     root.style.height = '44px';
-    root.innerHTML = '<div class="overlay-timeline-empty">Добавьте картинку кнопкой +</div>' + overlayAddButtonHtml();
+    root.innerHTML = '<div class="overlay-timeline-empty">Добавьте картинку, заголовок или график</div>' + overlayAddButtonHtml();
     return;
   }
   const lanes = overlayLaneMap();
@@ -5395,7 +5770,7 @@ async function refreshAiModels() {
       const res = await fetch('/api/ai/models', {cache: 'no-store'});
       const data = await res.json();
       if (data.available && Array.isArray(data.models)) {
-        const def = data.default || 'openrouter/openai/gpt-6-luna';
+        const def = data.default || 'openai/gpt-6-luna';
         for (const m of data.models) {
           if ([...sel.options].some(o => o.value === m)) continue;
           const opt = document.createElement('option');
@@ -5627,11 +6002,26 @@ async function startMontage() {
       transition: overlay.transition || null,
       z_index: index,
     };
-    form.append('overlay_files', overlay.file, overlay.file.name);
-    payload.kind = 'image';
-    payload.file_index = overlayFileIndex++;
+    if (overlay.kind === 'graphic') {
+      payload.template_id = overlay.template_id;
+      payload.data = overlay.data || {};
+      payload.style = overlay.style || {};
+      payload.source = overlay.source || {};
+    } else {
+      if (!(overlay.file instanceof File)) {
+        montageError(`Не удалось восстановить файл наложения «${overlay.name}»`);
+        return null;
+      }
+      form.append('overlay_files', overlay.file, overlay.file.name);
+      payload.kind = 'image';
+      payload.file_index = overlayFileIndex++;
+    }
     return payload;
   });
+  if (overlayPayload.some(payload => !payload)) {
+    document.getElementById('montageStartBtn').disabled = false;
+    return;
+  }
   form.append('overlays_json', JSON.stringify(overlayPayload));
   if (document.getElementById('montageZoomOverride').checked) {
     const raw = document.getElementById('montageZoomTimeline').value.trim();

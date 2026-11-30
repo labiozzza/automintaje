@@ -1,7 +1,7 @@
 // Photo Director is additive: only approved results become ordinary montageOverlays.
 let aiPhotoFiles = [];
 let aiPhotoBusy = false;
-const AI_PHOTO_DEFAULT_MODEL = 'openrouter/openai/gpt-6-luna';
+const AI_PHOTO_DEFAULT_MODEL = 'openai/gpt-6-luna';
 
 async function loadAiPhotoModels() {
   const select = document.getElementById('aiPhotoModel');

@@ -230,6 +230,20 @@ def run_cmd(
             env=env,
         )
         register_job_proc(job_id, proc)
+        timed_out = threading.Event()
+        timeout_timer = None
+        if timeout and timeout > 0:
+            def stop_timed_out_process() -> None:
+                if proc.poll() is None:
+                    timed_out.set()
+                    try:
+                        proc.kill()
+                    except Exception:
+                        pass
+
+            timeout_timer = threading.Timer(float(timeout), stop_timed_out_process)
+            timeout_timer.daemon = True
+            timeout_timer.start()
         try:
             assert proc.stdout is not None
             for line in proc.stdout:
@@ -240,8 +254,13 @@ def run_cmd(
                     except Exception:
                         pass
             proc.stdout.close()
-            return proc.wait()
+            code = proc.wait()
+            if timed_out.is_set():
+                raise subprocess.TimeoutExpired(cmd, timeout)
+            return code
         finally:
+            if timeout_timer is not None:
+                timeout_timer.cancel()
             unregister_job_proc(job_id, proc)
 
 
@@ -1213,7 +1232,7 @@ def render_montage(
 
     log_cb(f"BigPickle: {use_bigpickle} (интернет {'есть' if internet_available() else 'нет'})")
     ai_model = str(options.get("ai_model") or "").strip() or os.getenv(
-        "BIGPICKLE_MODEL", "openrouter/openai/gpt-6-luna"
+        "BIGPICKLE_MODEL", "openai/gpt-6-luna"
     ).strip()
     log_cb(f"Модель ИИ: {ai_model}")
 
@@ -1427,6 +1446,51 @@ def render_montage(
                 "name": str(raw.get("name") or image_path.name),
                 "transition": normalize_transition(raw.get("transition")),
             })
+        elif overlay_kind == "graphic":
+            from .graphic_renderer import finalize_graphic_frames, hyperframes_command, prepare_graphic
+            from .graphic_templates import normalize_graphic_spec
+
+            graphic_spec = normalize_graphic_spec(raw)
+            overlay.update(graphic_spec)
+            overlay["kind"] = "graphic"
+            overlay["name"] = str(raw.get("name") or graphic_spec["template_id"])
+            overlay["transition"] = normalize_transition(raw.get("transition"))
+            try:
+                probe = ffprobe(base_video)
+                stream = next(
+                    (item for item in probe.get("streams", []) if item.get("codec_type") == "video"),
+                    {},
+                )
+                graphic_fps = float(parse_frame_rate(
+                    stream.get("avg_frame_rate") or stream.get("r_frame_rate") or "30/1"
+                ))
+            except Exception:
+                graphic_fps = 30.0
+            graphic = prepare_graphic(
+                overlay, workdir, index, source_fps=graphic_fps,
+            )
+            graphic_cmd = hyperframes_command(graphic)
+            log_cb(f"HyperFrames: создаём {graphic['asset_id']} ({graphic['duration']:.2f} сек)")
+            try:
+                graphic_code = run_cmd(
+                    graphic_cmd,
+                    cwd=graphic["project_dir"],
+                    log_path=workdir / f"{graphic['asset_id']}_hyperframes.log",
+                    timeout=240,
+                    job_id=job_id,
+                )
+            except subprocess.TimeoutExpired as exc:
+                raise RuntimeError("Тайм-аут HyperFrames при рендере графической вставки") from exc
+            if graphic_code != 0:
+                raise RuntimeError(
+                    f"HyperFrames не смог отрендерить графическую вставку «{overlay['name']}»"
+                )
+            frame_count = finalize_graphic_frames(graphic)
+            overlay.update({
+                "graphic_id": graphic["asset_id"],
+                "graphic_fps": graphic["fps"],
+                "graphic_frames": frame_count,
+            })
         else:
             animation_id = str(raw.get("animation_id") or raw.get("id") or "")
             if Path(animation_id).name != animation_id or not (ANIMATIONS_DIR / animation_id / "manifest.json").exists():
@@ -1460,6 +1524,7 @@ def render_montage(
             "video": str(base_video.resolve()),
             "output": str(anim_out.resolve()),
             "animations_dir": str(ANIMATIONS_DIR.resolve()),
+            "graphics_dir": str((workdir / "hyperframes_graphics").resolve()),
             "overlays": render_layers,
         }, ensure_ascii=False, indent=2), encoding="utf-8")
         cmd = [

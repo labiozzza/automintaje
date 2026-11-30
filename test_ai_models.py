@@ -106,7 +106,7 @@ class MontageAiModelsCacheTests(unittest.TestCase):
         with mock.patch.dict(app_module.os.environ, {}, clear=True), \
              mock.patch.object(app_module, "montage_ai_models", return_value=[]):
             result = asyncio.run(app_module.ai_models_list())
-        self.assertEqual(result["default"], "openrouter/openai/gpt-6-luna")
+        self.assertEqual(result["default"], "openai/gpt-6-luna")
 
 
 class RunOpencodeModelParamTests(unittest.TestCase):

@@ -157,6 +157,8 @@ def main() -> None:
 
     animations_dir_value = config.get("animations_dir") or args.animations_dir
     animations_dir = Path(str(animations_dir_value)) if animations_dir_value else None
+    graphics_dir_value = config.get("graphics_dir")
+    graphics_dir = Path(str(graphics_dir_value)).resolve() if graphics_dir_value else None
     overlays = config.get("overlays") if isinstance(config.get("overlays"), list) else []
     if not overlays and args.animation:
         overlays = [{
@@ -187,6 +189,18 @@ def main() -> None:
                     frame_cache[source_key] = ([Image.open(image_path).convert("RGBA")], 1.0)
                 except Exception:
                     frame_cache[source_key] = ([], 1.0)
+        elif kind == "graphic":
+            graphic_id = str(raw.get("graphic_id") or "")
+            if not graphic_id or Path(graphic_id).name != graphic_id or graphics_dir is None:
+                continue
+            graphic_path = (graphics_dir / graphic_id).resolve()
+            try:
+                graphic_path.relative_to(graphics_dir)
+            except ValueError:
+                continue
+            source_key = f"graphic:{graphic_path}"
+            if source_key not in frame_cache:
+                frame_cache[source_key] = load_animation_frames(graphic_path / "frames")
         else:
             animation_id = str(raw.get("animation_id") or raw.get("id") or "")
             if not animation_id or Path(animation_id).name != animation_id or animations_dir is None:
@@ -217,7 +231,7 @@ def main() -> None:
             "z_index": int(raw.get("z_index") if raw.get("z_index") is not None else index),
             "motion": str(raw.get("motion") or "static"),
             "offset_x": int(raw.get("offset_x") or 0),
-            "transition": normalize_transition(raw.get("transition")) if kind == "image" else None,
+            "transition": normalize_transition(raw.get("transition")) if kind in {"image", "graphic"} else None,
         })
     prepared.sort(key=lambda item: item["z_index"])
 
@@ -256,10 +270,14 @@ def main() -> None:
                 if not (overlay["start"] <= t < overlay["end"]):
                     continue
                 frame_time = t if overlay["motion"] == "progress" else t - overlay["start"]
-                idx = int(frame_time * overlay["fps"]) % len(overlay["frames"])
+                idx = int(frame_time * overlay["fps"])
+                if overlay["kind"] == "graphic":
+                    idx = min(len(overlay["frames"]) - 1, max(0, idx))
+                else:
+                    idx %= len(overlay["frames"])
                 img = overlay["frames"][idx]
                 params = transition_parameters(t, overlay["start"], overlay["end"], overlay["transition"])
-                if overlay["kind"] == "image":
+                if overlay["kind"] in {"image", "graphic"}:
                     img = transform_overlay_frame(img, scale=params["scale"], opacity=params["opacity"])
                 if overlay["motion"] == "progress":
                     rel = min(1.0, (t - overlay["start"]) / max(0.001, overlay["end"] - overlay["start"]))

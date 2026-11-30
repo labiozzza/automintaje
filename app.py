@@ -4436,7 +4436,7 @@ def _normalize_ai_model(raw: Any) -> str:
 async def ai_models_list():
     load_secrets_env()
     models = montage_ai_models()
-    default_model = os.getenv("BIGPICKLE_MODEL", "openrouter/openai/gpt-6-luna").strip()
+    default_model = os.getenv("BIGPICKLE_MODEL", "openai/gpt-6-luna").strip()
     return {"available": bool(models), "models": models, "default": default_model}
 
 
@@ -5325,6 +5325,61 @@ async def montage_ai_photo_plan(
         raise HTTPException(502, f"Ошибка AI-расстановки: {exc}") from exc
 
 
+@app.post("/api/montage/graphic-suggestion")
+async def montage_graphic_suggestion(
+    template_id: str = Form(...),
+    time: float = Form(...),
+    project_id: str = Form(""),
+    transcript_job_id: str = Form(""),
+    srt_text: str = Form(""),
+    model: str = Form(""),
+):
+    """Suggest transcript-grounded title/chart data without mutating the montage."""
+    from montage import graphic_director
+
+    if len(srt_text) > graphic_director.MAX_TRANSCRIPT_CHARS:
+        raise HTTPException(413, "Транскрибация для подсказки слишком большая")
+    segments = []
+    transcript_text = srt_text
+    resolved_transcript_id = str(transcript_job_id or "").strip()
+
+    if not transcript_text:
+        if project_id:
+            async with PROJECTS_LOCK:
+                project = dict(PROJECTS.get(project_id) or {})
+            if not project:
+                raise HTTPException(404, "Проект не найден")
+            project_transcript_id = str(project.get("transcript_job_id") or "").strip()
+            if resolved_transcript_id and project_transcript_id and resolved_transcript_id != project_transcript_id:
+                raise HTTPException(409, "Транскрибация не относится к выбранному проекту")
+            resolved_transcript_id = project_transcript_id or resolved_transcript_id
+            transcript_text = str(project.get("srt_text") or "")
+        if resolved_transcript_id and not transcript_text:
+            source_job = jobs.get(resolved_transcript_id)
+            if not source_job or source_job.get("status") != "done":
+                raise HTTPException(400, "Сохранённая транскрибация недоступна")
+            raw_segments = source_job.get("result")
+            if isinstance(raw_segments, list):
+                segments = raw_segments
+            if not segments and not transcript_text:
+                transcript_text = str(source_job.get("srt_text") or "")
+
+    selected_model = _normalize_ai_model(model)
+    try:
+        return await asyncio.to_thread(
+            graphic_director.suggest_graphic,
+            template_id,
+            time,
+            segments=segments,
+            srt_text=transcript_text,
+            model=selected_model,
+        )
+    except ValueError as exc:
+        raise HTTPException(422, str(exc)) from exc
+    except opencode_client.OpenCodeError as exc:
+        raise HTTPException(502, f"Не удалось заполнить графическую вставку: {exc}") from exc
+
+
 @app.post("/api/montage/render")
 async def start_montage(
     request: Request,
@@ -5616,6 +5671,25 @@ async def start_montage(
                     "image_path": str(saved_overlay_paths[file_index].resolve()),
                     "name": Path(upload.filename or f"Наложение {index + 1}").name[:120],
                 })
+            elif overlay_kind == "graphic":
+                from montage.graphic_templates import normalize_graphic_spec, TEMPLATE_LABELS
+                try:
+                    graphic_spec = normalize_graphic_spec(raw)
+                except ValueError as exc:
+                    raise HTTPException(422, f"Графическая вставка {index + 1}: {exc}") from exc
+                overlay.update({
+                    "kind": "graphic",
+                    "template_id": graphic_spec["template_id"],
+                    "data": graphic_spec["data"],
+                    "style": graphic_spec["style"],
+                    "source": graphic_spec["source"],
+                    "name": TEMPLATE_LABELS[graphic_spec["template_id"]],
+                })
+                from montage.overlay_transitions import normalize_transition
+                try:
+                    overlay["transition"] = normalize_transition(raw.get("transition"))
+                except ValueError as exc:
+                    raise HTTPException(400, f"Анимация графики {index + 1}: {exc}") from exc
             else:
                 overlay_animation_id = str(raw.get("animation_id") or "")
                 if Path(overlay_animation_id).name != overlay_animation_id or not (
